@@ -7652,30 +7652,80 @@ def _restore_today_alerts_from_sheet():
         pass
 
 
+def _find_exact_5m_hit_time(sym, ft, lock_dt_str, lock_time_str, is_buy, sl, tg):
+    """5m candles nundi SL leda Target exact ga ye candle time lo hit ayyindo kanukkuntundi."""
+    try:
+        raw_5m = _SS.get('5m_store', {}).get(ft)
+        if raw_5m is None or raw_5m.empty:
+            return None, None
+        d5 = _fix_ist_df(raw_5m)
+        d5 = d5[d5.index.strftime('%Y-%m-%d') == str(lock_dt_str)[:10]]
+        if d5.empty:
+            return None, None
+        try:
+            lt_dt = pd.to_datetime(lock_time_str, format='%I:%M %p')
+            lt_mins = lt_dt.hour * 60 + lt_dt.minute
+            bar_mins = d5.index.hour * 60 + d5.index.minute
+            d5 = d5[(bar_mins >= lt_mins) & (bar_mins <= 930)]
+        except Exception:
+            pass
+        if d5.empty:
+            return None, None
+
+        tgt_ts, sl_ts = None, None
+        if is_buy:
+            t_bars = d5[d5['High'] >= tg]
+            s_bars = d5[d5['Low'] <= sl]
+        else:
+            t_bars = d5[d5['Low'] <= tg]
+            s_bars = d5[d5['High'] >= sl]
+
+        if not t_bars.empty:
+            tgt_ts = t_bars.index[0]
+        if not s_bars.empty:
+            sl_ts = s_bars.index[0]
+
+        if tgt_ts is not None and (sl_ts is None or tgt_ts <= sl_ts):
+            return 'TGT', tgt_ts.strftime('%I:%M %p')
+        if sl_ts is not None:
+            return 'SL', sl_ts.strftime('%I:%M %p')
+    except Exception:
+        pass
+    return None, None
+
+
 def _refresh_locked_alerts_live(df_universe):
-    """Updates live LTP, status & P&L for today's locked stocks, auto-closes at 3:15 PM EOD, and syncs to Google Sheets."""
+    """Updates live LTP, status & P&L ONLY for today's alerts during market hours (9:15 AM - 3:30 PM)."""
     _restore_today_alerts_from_sheet()
     saved_locks = _SS.setdefault('popup_locked_stocks', {})
     now_dt = now_ist()
     today_str = now_dt.strftime('%Y-%m-%d')
     mkt_open_now = is_market_open()
 
-    # Clear yesterday's alerts ONLY when a NEW live trading day starts (9:15 AM+)
-    if mkt_open_now and _SS.get('popup_lock_date') != today_str:
+    # Clear previous day's in-memory locks immediately on a new calendar day so old dates never re-evaluate
+    lock_dt_str = str(_SS.get('popup_lock_date') or today_str)[:10]
+    if lock_dt_str != today_str:
         saved_locks.clear()
         _SS['popup_lock_date'] = today_str
         _SS['fresh_5m_picks'] = []
+        return []
 
     if not saved_locks:
         return []
 
-    lock_dt_str = str(_SS.get('popup_lock_date') or today_str)[:10]
-    is_eod_now = (lock_dt_str < today_str) or (now_dt.time() >= dt_time(15, 15))
+    # After 3:30 PM market close, do NOT overwrite existing statuses with night-time clock
+    if not mkt_open_now:
+        return sorted(
+            saved_locks.values(),
+            key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
+        )
+
+    is_eod_now = now_dt.time() >= dt_time(15, 15)
 
     if df_universe is not None and not df_universe.empty:
         df_u_all = df_universe.drop_duplicates(subset=['Fetch_T'])
         live_lookup = {str(r['T']).strip(): r for _, r in df_u_all.iterrows()}
-        hit_tm = now_dt.strftime('%I:%M %p')
+        now_tm_str = now_dt.strftime('%I:%M %p')
 
         for sym_k, item in saved_locks.items():
             r_now = live_lookup.get(sym_k)
@@ -7689,7 +7739,7 @@ def _refresh_locked_alerts_live(df_universe):
             tg = float(item['tg'])
             is_buy_l = (item['side'] == 'BUY')
 
-            if mkt_open_now and (not is_eod_now) and (not item.get('triggered', False)):
+            if (not is_eod_now) and (not item.get('triggered', False)):
                 if (is_buy_l and cur_p <= ent) or ((not is_buy_l) and cur_p >= ent):
                     item['triggered'] = True
 
@@ -7697,32 +7747,26 @@ def _refresh_locked_alerts_live(df_universe):
                 status_txt = item['final_outcome']
                 exit_p = float(item.get('exit_price', cur_p))
             elif item.get('triggered', False):
-                if is_buy_l and cur_p >= tg:
+                c_out, c_tm = _find_exact_5m_hit_time(
+                    sym_k, item.get('ft', f"{sym_k}.NS"), today_str,
+                    item.get('lock_time', '09:15 AM'), is_buy_l, sl, tg
+                )
+                hit_tm = c_tm or now_tm_str
+
+                if c_out == 'TGT' or (is_buy_l and cur_p >= tg) or ((not is_buy_l) and cur_p <= tg):
                     status_txt = f"🎯 TGT HIT ({hit_tm})"
                     item['final_outcome'] = status_txt
                     item['outcome_code'] = 'TGT'
                     item['exit_price'] = tg
                     exit_p = tg
-                elif is_buy_l and cur_p <= sl:
-                    status_txt = f"🛑 SL HIT ({hit_tm})"
-                    item['final_outcome'] = status_txt
-                    item['outcome_code'] = 'SL'
-                    item['exit_price'] = sl
-                    exit_p = sl
-                elif (not is_buy_l) and cur_p <= tg:
-                    status_txt = f"🎯 TGT HIT ({hit_tm})"
-                    item['final_outcome'] = status_txt
-                    item['outcome_code'] = 'TGT'
-                    item['exit_price'] = tg
-                    exit_p = tg
-                elif (not is_buy_l) and cur_p >= sl:
+                elif c_out == 'SL' or (is_buy_l and cur_p <= sl) or ((not is_buy_l) and cur_p >= sl):
                     status_txt = f"🛑 SL HIT ({hit_tm})"
                     item['final_outcome'] = status_txt
                     item['outcome_code'] = 'SL'
                     item['exit_price'] = sl
                     exit_p = sl
                 elif is_eod_now:
-                    status_txt = "🔒 EOD CLOSE"
+                    status_txt = "🔒 EOD CLOSE (03:15 PM)"
                     item['final_outcome'] = status_txt
                     item['outcome_code'] = 'EOD'
                     item['exit_price'] = cur_p
@@ -7754,7 +7798,7 @@ def _refresh_locked_alerts_live(df_universe):
             item['status'] = status_txt
             item['entry_note'] = f"🔒 {item.get('lock_time', '')} | {status_txt} | {item.get('base_note', '')}"
 
-        _sync_today_alerts_to_sheet(_SS.get('popup_lock_date') or today_str, saved_locks)
+        _sync_today_alerts_to_sheet(today_str, saved_locks)
 
     return sorted(
         saved_locks.values(),
@@ -8186,6 +8230,25 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         is_tgt = (oc_raw == 'TGT') or ('TGT HIT' in st_raw)
         is_sl = (oc_raw == 'SL') or ('SL HIT' in st_raw)
         is_wait = (oc_raw in ('WAIT', 'EXP')) or ('WAITING' in st_raw) or ('NO ENTRY' in st_raw)
+
+        # Clean any after-market clock time (e.g. 08:47 PM) using real 5m candle time
+        if (is_tgt or is_sl) and '(' in st_raw and ')' in st_raw:
+            try:
+                _t_inside = st_raw.split('(', 1)[1].split(')', 1)[0].strip()
+                _t_parsed = pd.to_datetime(_t_inside, format='%I:%M %p')
+                _t_mins = _t_parsed.hour * 60 + _t_parsed.minute
+                if _t_mins < 555 or _t_mins > 930:
+                    _, _real_tm = _find_exact_5m_hit_time(
+                        d_pk.get('sym', ''), d_pk.get('ft', ''), _sel_dt_clean,
+                        d_pk.get('lock_time', '09:15 AM'), (d_pk.get('side', 'BUY') == 'BUY'),
+                        float(d_pk.get('sl', 0) or 0), float(d_pk.get('tg', 0) or 0)
+                    )
+                    if is_tgt:
+                        d_pk['status'] = f"🎯 TGT HIT ({_real_tm})" if _real_tm else "🎯 TGT HIT"
+                    else:
+                        d_pk['status'] = f"🛑 SL HIT ({_real_tm})" if _real_tm else "🛑 SL HIT"
+            except Exception:
+                pass
 
         if is_day_over and (not is_tgt) and (not is_sl):
             if is_wait:
