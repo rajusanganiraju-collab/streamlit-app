@@ -7653,10 +7653,11 @@ def _restore_today_alerts_from_sheet():
 
 
 def _refresh_locked_alerts_live(df_universe):
-    """Updates live LTP, status & P&L for today's locked stocks and syncs to Google Sheets. Never clears at 3:30 PM!"""
+    """Updates live LTP, status & P&L for today's locked stocks, auto-closes at 3:15 PM EOD, and syncs to Google Sheets."""
     _restore_today_alerts_from_sheet()
     saved_locks = _SS.setdefault('popup_locked_stocks', {})
-    today_str = now_ist().strftime('%Y-%m-%d')
+    now_dt = now_ist()
+    today_str = now_dt.strftime('%Y-%m-%d')
     mkt_open_now = is_market_open()
 
     # Clear yesterday's alerts ONLY when a NEW live trading day starts (9:15 AM+)
@@ -7668,10 +7669,13 @@ def _refresh_locked_alerts_live(df_universe):
     if not saved_locks:
         return []
 
+    lock_dt_str = str(_SS.get('popup_lock_date') or today_str)[:10]
+    is_eod_now = (lock_dt_str < today_str) or (now_dt.time() >= dt_time(15, 15))
+
     if df_universe is not None and not df_universe.empty:
         df_u_all = df_universe.drop_duplicates(subset=['Fetch_T'])
         live_lookup = {str(r['T']).strip(): r for _, r in df_u_all.iterrows()}
-        hit_tm = now_ist().strftime('%I:%M %p')
+        hit_tm = now_dt.strftime('%I:%M %p')
 
         for sym_k, item in saved_locks.items():
             r_now = live_lookup.get(sym_k)
@@ -7685,7 +7689,7 @@ def _refresh_locked_alerts_live(df_universe):
             tg = float(item['tg'])
             is_buy_l = (item['side'] == 'BUY')
 
-            if mkt_open_now and not item.get('triggered', False):
+            if mkt_open_now and (not is_eod_now) and (not item.get('triggered', False)):
                 if (is_buy_l and cur_p <= ent) or ((not is_buy_l) and cur_p >= ent):
                     item['triggered'] = True
 
@@ -7693,44 +7697,50 @@ def _refresh_locked_alerts_live(df_universe):
                 status_txt = item['final_outcome']
                 exit_p = float(item.get('exit_price', cur_p))
             elif item.get('triggered', False):
-                if is_buy_l:
-                    if cur_p >= tg:
-                        status_txt = f"🎯 TGT HIT ({hit_tm})"
-                        item['final_outcome'] = status_txt
-                        item['outcome_code'] = 'TGT'
-                        item['exit_price'] = tg
-                        exit_p = tg
-                    elif cur_p <= sl:
-                        status_txt = f"🛑 SL HIT ({hit_tm})"
-                        item['final_outcome'] = status_txt
-                        item['outcome_code'] = 'SL'
-                        item['exit_price'] = sl
-                        exit_p = sl
-                    else:
-                        status_txt = "🟢 ACTIVE"
-                        item['outcome_code'] = 'ACTIVE'
-                        exit_p = cur_p
+                if is_buy_l and cur_p >= tg:
+                    status_txt = f"🎯 TGT HIT ({hit_tm})"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'TGT'
+                    item['exit_price'] = tg
+                    exit_p = tg
+                elif is_buy_l and cur_p <= sl:
+                    status_txt = f"🛑 SL HIT ({hit_tm})"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'SL'
+                    item['exit_price'] = sl
+                    exit_p = sl
+                elif (not is_buy_l) and cur_p <= tg:
+                    status_txt = f"🎯 TGT HIT ({hit_tm})"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'TGT'
+                    item['exit_price'] = tg
+                    exit_p = tg
+                elif (not is_buy_l) and cur_p >= sl:
+                    status_txt = f"🛑 SL HIT ({hit_tm})"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'SL'
+                    item['exit_price'] = sl
+                    exit_p = sl
+                elif is_eod_now:
+                    status_txt = "🔒 EOD CLOSE"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'EOD'
+                    item['exit_price'] = cur_p
+                    exit_p = cur_p
                 else:
-                    if cur_p <= tg:
-                        status_txt = f"🎯 TGT HIT ({hit_tm})"
-                        item['final_outcome'] = status_txt
-                        item['outcome_code'] = 'TGT'
-                        item['exit_price'] = tg
-                        exit_p = tg
-                    elif cur_p >= sl:
-                        status_txt = f"🛑 SL HIT ({hit_tm})"
-                        item['final_outcome'] = status_txt
-                        item['outcome_code'] = 'SL'
-                        item['exit_price'] = sl
-                        exit_p = sl
-                    else:
-                        status_txt = "🔴 ACTIVE"
-                        item['outcome_code'] = 'ACTIVE'
-                        exit_p = cur_p
+                    status_txt = "🟢 ACTIVE" if is_buy_l else "🔴 ACTIVE"
+                    item['outcome_code'] = 'ACTIVE'
+                    exit_p = cur_p
             else:
-                status_txt = "⏳ WAITING ENTRY"
-                item['outcome_code'] = 'WAIT'
-                exit_p = ent
+                if is_eod_now:
+                    status_txt = "🚫 NO ENTRY"
+                    item['final_outcome'] = status_txt
+                    item['outcome_code'] = 'EXP'
+                    exit_p = ent
+                else:
+                    status_txt = "⏳ WAITING ENTRY"
+                    item['outcome_code'] = 'WAIT'
+                    exit_p = ent
 
             if item.get('triggered', False) and ent > 0:
                 pnl_pct = ((exit_p - ent) / ent * 100.0) if is_buy_l else ((ent - exit_p) / ent * 100.0)
@@ -8165,11 +8175,34 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         st.info("🔔 Ee date ki saved live 5m alerts levu. Market open (9:20 AM – 1:45 PM) lo A+ setups dorikite automatic ga Google Sheet (Trading_DB -> 5m_Alerts_History) lo save avtayi.")
         return
 
-    tot_cnt = len(display_alerts)
-    tgt_cnt = sum(1 for x in display_alerts if x.get('outcome_code') == 'TGT' or 'TGT HIT' in str(x.get('status', '')))
-    sl_cnt = sum(1 for x in display_alerts if x.get('outcome_code') == 'SL' or 'SL HIT' in str(x.get('status', '')))
-    act_cnt = sum(1 for x in display_alerts if x.get('outcome_code') == 'ACTIVE' or 'ACTIVE' in str(x.get('status', '')))
-    wait_cnt = tot_cnt - tgt_cnt - sl_cnt - act_cnt
+    _sel_dt_clean = str(sel_date)[:10]
+    is_day_over = (_sel_dt_clean < today_str) or ((_sel_dt_clean == today_str) and (now_ist().time() >= dt_time(15, 15)))
+
+    norm_alerts = []
+    for pk in display_alerts:
+        d_pk = dict(pk)
+        st_raw = str(d_pk.get('status', 'ACTIVE'))
+        oc_raw = str(d_pk.get('outcome_code', ''))
+        is_tgt = (oc_raw == 'TGT') or ('TGT HIT' in st_raw)
+        is_sl = (oc_raw == 'SL') or ('SL HIT' in st_raw)
+        is_wait = (oc_raw in ('WAIT', 'EXP')) or ('WAITING' in st_raw) or ('NO ENTRY' in st_raw)
+
+        if is_day_over and (not is_tgt) and (not is_sl):
+            if is_wait:
+                d_pk['status'] = "🚫 NO ENTRY"
+                d_pk['outcome_code'] = 'EXP'
+            else:
+                d_pk['status'] = "🔒 EOD CLOSE"
+                d_pk['outcome_code'] = 'EOD'
+        norm_alerts.append(d_pk)
+
+    tot_cnt = len(norm_alerts)
+    tgt_cnt = sum(1 for x in norm_alerts if x.get('outcome_code') == 'TGT' or 'TGT HIT' in str(x.get('status', '')))
+    sl_cnt = sum(1 for x in norm_alerts if x.get('outcome_code') == 'SL' or 'SL HIT' in str(x.get('status', '')))
+    eod_cnt = sum(1 for x in norm_alerts if x.get('outcome_code') == 'EOD' or 'EOD CLOSE' in str(x.get('status', '')))
+    exp_cnt = sum(1 for x in norm_alerts if x.get('outcome_code') == 'EXP' or 'NO ENTRY' in str(x.get('status', '')))
+    act_cnt = sum(1 for x in norm_alerts if x.get('outcome_code') == 'ACTIVE' or 'ACTIVE' in str(x.get('status', '')))
+    wait_cnt = max(0, tot_cnt - tgt_cnt - sl_cnt - eod_cnt - exp_cnt - act_cnt)
 
     closed_cnt = tgt_cnt + sl_cnt
     win_rate = (tgt_cnt / closed_cnt * 100.0) if closed_cnt > 0 else 0.0
@@ -8177,7 +8210,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
     total_pnl_rs = 0.0
     total_pnl_pct = 0.0
     rows_html = ""
-    for i, pk in enumerate(display_alerts):
+    for i, pk in enumerate(norm_alerts):
         sym = pk['sym']
         ft = pk.get('ft', f"{sym}.NS")
         side = pk.get('side', 'BUY')
@@ -8195,7 +8228,18 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         p_col = "text-green" if pnl_rs > 0 else ("text-red" if pnl_rs < 0 else "")
         p_sign = "+" if pnl_rs > 0 else ""
         st_txt = str(pk.get('status', 'ACTIVE'))
-        st_col = "#3fb950" if "TGT HIT" in st_txt else ("#f85149" if "SL HIT" in st_txt else ("#ffd700" if "WAITING" in st_txt else "#38bdf8"))
+        if "TGT HIT" in st_txt:
+            st_col = "#3fb950"
+        elif "SL HIT" in st_txt:
+            st_col = "#f85149"
+        elif "EOD CLOSE" in st_txt:
+            st_col = "#a371f7"
+        elif "NO ENTRY" in st_txt:
+            st_col = "#8b949e"
+        elif "WAITING" in st_txt:
+            st_col = "#ffd700"
+        else:
+            st_col = "#38bdf8"
         del_href = f"?del_5m_row={urllib.parse.quote(f'{sel_date}|{sym}')}"
 
         rows_html += (
@@ -8219,7 +8263,12 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
     k1.metric("🔔 Total Alerts", f"{tot_cnt}")
     k2.metric("🎯 Target Hit", f"{tgt_cnt}", delta=f"Win Rate: {win_rate:.0f}%" if closed_cnt > 0 else "Running")
     k3.metric("🛑 SL Hit", f"{sl_cnt}")
-    k4.metric("⚡ Active / Wait", f"{act_cnt} / {wait_cnt}")
+    if is_day_over:
+        k4.metric("🔒 EOD / No Entry", f"{eod_cnt} / {exp_cnt}")
+        summary_mid = f"🔒 EOD: {eod_cnt} | 🚫 No Entry: {exp_cnt}"
+    else:
+        k4.metric("⚡ Active / Wait", f"{act_cnt} / {wait_cnt}")
+        summary_mid = f"⚡ Active: {act_cnt} | ⏳ Wait: {wait_cnt}"
     k5.metric("💰 Net Day P&L", f"₹{total_pnl_rs:+,.0f}", delta=f"{total_pnl_pct:+.2f}% sum")
 
     tot_col = "text-green" if total_pnl_rs >= 0 else "text-red"
@@ -8235,7 +8284,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         "</tr></thead><tbody>"
         + rows_html
         + f"<tr class='port-total'><td colspan='9' style='text-align:right;padding-right:12px;'>"
-          f"{sel_date} TOTAL (🎯 TGT: {tgt_cnt} | 🛑 SL: {sl_cnt} | ⚡ Active: {act_cnt} | ⏳ Wait: {wait_cnt} | Capital: ₹{cap_per_trade:,}/trade):</td>"
+          f"{sel_date} TOTAL (🎯 TGT: {tgt_cnt} | 🛑 SL: {sl_cnt} | {summary_mid} | Capital: ₹{cap_per_trade:,}/trade):</td>"
           f"<td class='{tot_col}'>{tot_sign}{total_pnl_pct:.2f}%</td>"
           f"<td class='{tot_col}'>{tot_sign}₹{total_pnl_rs:,.0f}</td><td></td></tr>"
         + "</tbody></table>"
