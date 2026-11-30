@@ -8219,7 +8219,8 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         tg = float(pk.get('tg', 0))
         ltp = float(pk.get('ltp', ent))
         pnl_pct = float(pk.get('pnl_pct', 0.0))
-        pnl_rs = (cap_per_trade * pnl_pct / 100.0)
+        qty = max(1, int(cap_per_trade // ent)) if ent > 0 else 0
+        pnl_rs = ((qty * ent) * pnl_pct / 100.0) if qty > 0 else (cap_per_trade * pnl_pct / 100.0)
         total_pnl_rs += pnl_rs
         total_pnl_pct += pnl_pct
 
@@ -8247,7 +8248,8 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             f"<td style='color:#ffd700;font-weight:bold;'>{pk.get('lock_time', '-')}</td>"
             f"<td class='t-symbol'><a href='?grid_sym={ft}' target='_self'>{sym} 📌</a></td>"
             f"<td class='{s_col}'>{side}</td>"
-            f"<td style='font-size:10px;color:#c9d1d9;' title='{_html.escape(str(pk.get('strats', '')))}'>{_html.escape(str(pk.get('strats', '')))}</td>"
+            f"<td style='color:#38bdf8;font-weight:bold;'>{qty}</td>"
+            f"<td style='font-size:10px;color:#c9d1d9;max-width:190px;' title='{_html.escape(str(pk.get('strats', '')))}'>{_html.escape(str(pk.get('strats', '')))}</td>"
             f"<td>₹{ent:.2f}</td>"
             f"<td style='color:#f85149;font-weight:bold;'>₹{sl:.2f}</td>"
             f"<td style='color:#3fb950;font-weight:bold;'>₹{tg:.2f}</td>"
@@ -8274,16 +8276,16 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
     tot_col = "text-green" if total_pnl_rs >= 0 else "text-red"
     tot_sign = "+" if total_pnl_rs > 0 else ""
     table_html = (
-        "<table class='term-table'><thead>"
-        f"<tr><th colspan='12' class='term-head-port' style='background:#0f2942;'>📊 5m ALERT PERFORMANCE LEDGER — {sel_date} (SAVED IN GOOGLE SHEETS)</th></tr>"
+        "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
+        f"<tr><th colspan='13' class='term-head-port' style='background:#0f2942;'>📊 5m ALERT PERFORMANCE LEDGER — {sel_date} (SAVED IN GOOGLE SHEETS)</th></tr>"
         "<tr style='background:#21262d;'>"
-        "<th style='width:7%;'>TIME</th><th style='text-align:left;width:10%;'>STOCK</th><th style='width:5%;'>SIDE</th>"
-        "<th style='width:17%;'>STRATEGIES</th><th style='width:8%;'>ENTRY</th><th style='width:8%;color:#f85149;'>🛑 SL</th>"
-        "<th style='width:8%;color:#3fb950;'>🎯 TGT</th><th style='width:8%;'>LTP / CLOSE</th>"
-        "<th style='width:11%;'>STATUS</th><th style='width:6%;'>P&L %</th><th style='width:8%;'>P&L (₹)</th><th style='width:4%;'>DEL</th>"
+        "<th>TIME</th><th style='text-align:left;'>STOCK</th><th>SIDE</th><th style='color:#38bdf8;'>QTY</th>"
+        "<th>STRATEGIES</th><th>ENTRY</th><th style='color:#f85149;'>🛑 SL</th>"
+        "<th style='color:#3fb950;'>🎯 TGT</th><th>LTP / CLOSE</th>"
+        "<th>STATUS</th><th>P&L %</th><th>P&L (₹)</th><th>DEL</th>"
         "</tr></thead><tbody>"
         + rows_html
-        + f"<tr class='port-total'><td colspan='9' style='text-align:right;padding-right:12px;'>"
+        + f"<tr class='port-total'><td colspan='10' style='text-align:right;padding-right:12px;'>"
           f"{sel_date} TOTAL (🎯 TGT: {tgt_cnt} | 🛑 SL: {sl_cnt} | {summary_mid} | Capital: ₹{cap_per_trade:,}/trade):</td>"
           f"<td class='{tot_col}'>{tot_sign}{total_pnl_pct:.2f}%</td>"
           f"<td class='{tot_col}'>{tot_sign}₹{total_pnl_rs:,.0f}</td><td></td></tr>"
