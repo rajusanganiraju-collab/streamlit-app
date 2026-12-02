@@ -8506,8 +8506,9 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             st.plotly_chart(fig_out, use_container_width=True, key=f"al_out_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
         # CHART 3: Strategy-Wise Net P&L (Cleaned Labels + Trade Count & Win Rate)
+        # CHART 3: Strategy-Wise Net P&L (Cleaned Labels + Trade Count & Win Rate)
         with g_col3:
-            strat_stats = {}
+            st_stats = {}
             for x in norm_alerts:
                 raw_st = str(x.get('strats', '') or '')
                 side_tag = "BUY" if str(x.get('side', 'BUY')).upper() == "BUY" else "SELL"
@@ -8519,13 +8520,13 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                     clean_p = _re.sub(r'^[^\w]+', '', p.split('(')[0]).strip()
                     if clean_p == "Gap&Go":
                         clean_p = f"Gap&Go ({side_tag})"
-                    rec_s = strat_stats.setdefault(clean_p, {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0})
+                    rec_s = st_stats.setdefault(clean_p, {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0})
                     rec_s['pnl'] += x['_pnl_rs']
                     rec_s['cnt'] += 1
                     if 'TGT HIT' in st_u: rec_s['tgt'] += 1
                     elif 'SL HIT' in st_u: rec_s['sl'] += 1
 
-            st_sorted = sorted(strat_stats.items(), key=lambda kv: kv[1]['pnl'])
+            st_sorted = sorted(st_stats.items(), key=lambda kv: kv[1]['pnl'])
             st_names = [k for k, _ in st_sorted]
             st_vals = [round(v['pnl'], 0) for _, v in st_sorted]
             st_cols = ["#22c55e" if v >= 0 else "#ef4444" for v in st_vals]
