@@ -8133,8 +8133,22 @@ def _delete_5m_alert_from_sheet(target_date, target_sym=None):
         pass
 
 
+def _calc_intraday_charges(buy_val, sell_val):
+    """NSE Equity Intraday exact charges (Dhan / Zerodha standard: Brokerage + STT + NSE Txn + SEBI + Stamp + 18% GST)."""
+    if buy_val <= 0 or sell_val <= 0:
+        return 0.0
+    turnover = buy_val + sell_val
+    brokerage = min(20.0, buy_val * 0.0003) + min(20.0, sell_val * 0.0003)
+    stt = round(sell_val * 0.00025)
+    exch_txn = turnover * 0.0000307
+    sebi_fee = turnover * 0.000001
+    stamp_duty = round(buy_val * 0.00003)
+    gst = 0.18 * (brokerage + exch_txn + sebi_fee)
+    return round(brokerage + stt + exch_txn + sebi_fee + stamp_duty + gst, 2)
+
+
 def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, chart_dict_to_use, show_crosshair, show_vol):
-    """Dedicated 5m Alert Terminal: Single Day + Last 7D / 15D / 30D / All History + Charts + Day-Wise & Full Ledger."""
+    """Dedicated 5m Alert Terminal: Single Day + Last 7D / 15D / 30D / All History + Charts + Net P&L after Trading Charges."""
     # Handle 1-click row delete from table
     if "del_5m_row" in st.query_params:
         _del_raw = str(st.query_params["del_5m_row"])
@@ -8256,7 +8270,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         st.info("🔔 Ee period lo saved 5m alerts levu. Market open (9:20 AM – 1:45 PM) lo A+ setups dorikite automatic ga Google Sheet (Trading_DB -> 5m_Alerts_History) lo save avtayi.")
         return
 
-    # Normalize EOD statuses & clean any after-market timestamps
+    # Normalize EOD statuses, clean after-market timestamps & compute exact Gross P&L, Trading Charges & Net P&L
     _hit_finder = globals().get('_find_exact_5m_hit_time')
     norm_alerts = []
     for pk in raw_filtered:
@@ -8295,12 +8309,32 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 d_pk['status'] = "🔒 EOD CLOSE"
                 d_pk['outcome_code'] = 'EOD'
 
+        side_u = str(d_pk.get('side', 'BUY')).upper()
         ent = float(d_pk.get('opt_entry', d_pk.get('ltp', 0)) or 0)
         pnl_pct = float(d_pk.get('pnl_pct', 0.0) or 0.0)
         qty = max(1, int(cap_per_trade // ent)) if ent > 0 else 0
-        pnl_rs = ((qty * ent) * pnl_pct / 100.0) if qty > 0 else (cap_per_trade * pnl_pct / 100.0)
+
+        is_unfilled = ('NO ENTRY' in str(d_pk.get('status', ''))) or ('WAITING' in str(d_pk.get('status', ''))) or (d_pk.get('outcome_code') in ('WAIT', 'EXP'))
+        if is_unfilled or qty <= 0 or ent <= 0:
+            gross_rs = 0.0
+            charges_rs = 0.0
+            net_rs = 0.0
+        else:
+            entry_val = qty * ent
+            gross_rs = entry_val * (pnl_pct / 100.0)
+            if side_u == 'BUY':
+                buy_val = entry_val
+                sell_val = max(0.0, entry_val + gross_rs)
+            else:
+                sell_val = entry_val
+                buy_val = max(0.0, entry_val - gross_rs)
+            charges_rs = _calc_intraday_charges(buy_val, sell_val)
+            net_rs = gross_rs - charges_rs
+
         d_pk['_qty'] = qty
-        d_pk['_pnl_rs'] = pnl_rs
+        d_pk['_gross_rs'] = gross_rs
+        d_pk['_charges_rs'] = charges_rs
+        d_pk['_pnl_rs'] = net_rs
         d_pk['_pnl_pct'] = pnl_pct
         norm_alerts.append(d_pk)
 
@@ -8324,7 +8358,9 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
 
     closed_cnt = tgt_cnt + sl_cnt
     win_rate = (tgt_cnt / closed_cnt * 100.0) if closed_cnt > 0 else 0.0
-    total_pnl_rs = sum(x['_pnl_rs'] for x in norm_alerts)
+    total_gross_rs = sum(x['_gross_rs'] for x in norm_alerts)
+    total_charges_rs = sum(x['_charges_rs'] for x in norm_alerts)
+    total_net_rs = sum(x['_pnl_rs'] for x in norm_alerts)
     total_pnl_pct = sum(x['_pnl_pct'] for x in norm_alerts)
     unique_days_cnt = len(set(x.get('date', '') for x in norm_alerts))
 
@@ -8342,22 +8378,28 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
     else:
         k4.metric("⚡ Active / Wait", f"{act_cnt} / {wait_cnt}")
         summary_mid = f"⚡ Active: {act_cnt} | ⏳ Wait: {wait_cnt}"
-    k5.metric("💰 Net Period P&L", f"₹{total_pnl_rs:+,.0f}", delta=f"{total_pnl_pct:+.2f}% sum")
+    k5.metric(
+        "💰 Net P&L (After Charges)",
+        f"₹{total_net_rs:+,.0f}",
+        delta=f"Gross: ₹{total_gross_rs:+,.0f} | Fees: -₹{total_charges_rs:,.0f}"
+    )
 
     # =========================================================
-    # 📊 INTERACTIVE CHARTS & GRAPHS (DAILY P&L + EQUITY CURVE + OUTCOMES + STRATEGIES)
+    # 📊 INTERACTIVE CHARTS & GRAPHS (NET P&L + EQUITY CURVE + OUTCOMES + STRATEGIES)
     # =========================================================
     if is_multi_day and len(norm_alerts) > 0:
         day_groups = {}
         for x in norm_alerts:
             dt_k = str(x.get('date', ''))
-            g = day_groups.setdefault(dt_k, {'alerts': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'pnl_rs': 0.0, 'pnl_pct': 0.0})
+            g = day_groups.setdefault(dt_k, {'alerts': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'gross_rs': 0.0, 'charges_rs': 0.0, 'pnl_rs': 0.0, 'pnl_pct': 0.0})
             g['alerts'] += 1
             st_u = str(x.get('status', ''))
             if 'TGT HIT' in st_u: g['tgt'] += 1
             elif 'SL HIT' in st_u: g['sl'] += 1
             elif 'EOD CLOSE' in st_u: g['eod'] += 1
             elif 'NO ENTRY' in st_u: g['exp'] += 1
+            g['gross_rs'] += x['_gross_rs']
+            g['charges_rs'] += x['_charges_rs']
             g['pnl_rs'] += x['_pnl_rs']
             g['pnl_pct'] += x['_pnl_pct']
 
@@ -8385,7 +8427,8 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             day_summary_rows.append({
                 'date': d_str, 'alerts': g['alerts'], 'tgt': g['tgt'], 'sl': g['sl'],
                 'eod': g['eod'], 'exp': g['exp'], 'wr': d_wr,
-                'pnl_pct': g['pnl_pct'], 'pnl_rs': g['pnl_rs'], 'cum_rs': run_cum
+                'gross_rs': g['gross_rs'], 'charges_rs': g['charges_rs'],
+                'pnl_rs': g['pnl_rs'], 'cum_rs': run_cum
             })
 
         g_col1, g_col2, g_col3 = st.columns([1.45, 0.85, 0.95], gap="small")
@@ -8395,22 +8438,22 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             fig_eq = go.Figure()
             fig_eq.add_hline(y=0, line_dash="dot", line_color="#475569", line_width=1)
             fig_eq.add_trace(go.Bar(
-                x=x_days_lbl, y=y_day_pnl, name="Day P&L (₹)",
+                x=x_days_lbl, y=y_day_pnl, name="Net Day P&L (₹)",
                 marker_color=bar_colors,
                 text=[f"₹{v:+,.0f}" for v in y_day_pnl],
                 textposition="outside",
                 textfont=dict(size=10, color="#e6edf3"),
-                hovertemplate="<b>%{x}</b><br>Day P&L: ₹%{y:+,.0f}<extra></extra>"
+                hovertemplate="<b>%{x}</b><br>Net Day P&L: ₹%{y:+,.0f}<extra></extra>"
             ))
             fig_eq.add_trace(go.Scatter(
-                x=x_days_lbl, y=y_cum_pnl, name="Cumulative P&L (₹)",
+                x=x_days_lbl, y=y_cum_pnl, name="Cumulative Net (₹)",
                 mode="lines+markers",
                 line=dict(color="#38bdf8", width=2.5),
                 marker=dict(size=6, color="#ffd700"),
-                hovertemplate="<b>%{x}</b><br>Cumulative: ₹%{y:+,.0f}<extra></extra>"
+                hovertemplate="<b>%{x}</b><br>Cumulative Net: ₹%{y:+,.0f}<extra></extra>"
             ))
             fig_eq.update_layout(
-                title=dict(text=f"📈 Daily P&L & Cumulative Growth — {period_label}", font=dict(size=12.5, color="#ffd700")),
+                title=dict(text=f"📈 Net P&L & Cumulative Growth — {period_label}", font=dict(size=12.5, color="#ffd700")),
                 height=265, margin=dict(l=8, r=8, t=34, b=20),
                 paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
                 legend=dict(orientation="h", y=1.02, x=0, font=dict(size=10, color="#c9d1d9")),
@@ -8475,7 +8518,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 hovertemplate="<b>%{y}</b><br>Net P&L: ₹%{x:+,.0f}<extra></extra>"
             ))
             fig_st.update_layout(
-                title=dict(text="⚡ Strategy-Wise P&L (₹)", font=dict(size=12.5, color="#4ade80")),
+                title=dict(text="⚡ Strategy-Wise Net P&L (₹)", font=dict(size=12.5, color="#4ade80")),
                 height=265, margin=dict(l=6, r=8, t=34, b=20),
                 paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
                 xaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9)),
@@ -8483,11 +8526,12 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             )
             st.plotly_chart(fig_st, use_container_width=True, key=f"al_st_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
-        # DAY-BY-DAY SUMMARY TABLE
+        # DAY-BY-DAY SUMMARY TABLE (WITH GROSS, CHARGES & NET P&L)
         ds_html = ""
         for idx_d, dr in enumerate(reversed(day_summary_rows)):
             bg_d = "row-dark" if idx_d % 2 == 0 else "row-light"
-            dp_col = "text-green" if dr['pnl_rs'] >= 0 else "text-red"
+            gp_col = "text-green" if dr['gross_rs'] >= 0 else "text-red"
+            np_col = "text-green" if dr['pnl_rs'] >= 0 else "text-red"
             cp_col = "text-green" if dr['cum_rs'] >= 0 else "text-red"
             ds_html += (
                 f"<tr class='{bg_d}'>"
@@ -8498,24 +8542,25 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 f"<td style='color:#a371f7;'>{dr['eod']}</td>"
                 f"<td style='color:#8b949e;'>{dr['exp']}</td>"
                 f"<td><b>{dr['wr']:.0f}%</b></td>"
-                f"<td class='{dp_col}'>{dr['pnl_pct']:+.2f}%</td>"
-                f"<td class='{dp_col}'>₹{dr['pnl_rs']:+,.0f}</td>"
+                f"<td class='{gp_col}'>₹{dr['gross_rs']:+,.0f}</td>"
+                f"<td style='color:#f59e0b;'>-₹{dr['charges_rs']:,.0f}</td>"
+                f"<td class='{np_col}'>₹{dr['pnl_rs']:+,.0f}</td>"
                 f"<td class='{cp_col}'>₹{dr['cum_rs']:+,.0f}</td>"
                 f"</tr>"
             )
         st.markdown(
             "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
-            f"<tr><th colspan='10' class='term-head-swing' style='background:#1e3a5f;'>📅 DAY-WISE PERFORMANCE BREAKDOWN — {period_label}</th></tr>"
+            f"<tr><th colspan='11' class='term-head-swing' style='background:#1e3a5f;'>📅 DAY-WISE PERFORMANCE BREAKDOWN — {period_label}</th></tr>"
             "<tr style='background:#21262d;'>"
             "<th>DATE</th><th>ALERTS</th><th style='color:#3fb950;'>🎯 TGT</th><th style='color:#f85149;'>🛑 SL</th>"
             "<th style='color:#a371f7;'>🔒 EOD</th><th>🚫 NO ENTRY</th><th>WIN RATE</th>"
-            "<th>DAY P&L %</th><th>DAY P&L (₹)</th><th>CUMULATIVE (₹)</th>"
+            "<th>GROSS P&L</th><th style='color:#f59e0b;'>CHARGES</th><th>NET P&L (₹)</th><th>CUMULATIVE (₹)</th>"
             "</tr></thead><tbody>" + ds_html + "</tbody></table>",
             unsafe_allow_html=True
         )
 
     # =========================================================
-    # 📋 DETAILED TRADE LEDGER TABLE (SINGLE DAY OR FULL PERIOD)
+    # 📋 DETAILED TRADE LEDGER TABLE (WITH CHARGES & NET P&L)
     # =========================================================
     rows_html = ""
     for i, pk in enumerate(norm_alerts):
@@ -8529,12 +8574,14 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         ltp = float(pk.get('ltp', ent))
         qty = pk['_qty']
         pnl_pct = pk['_pnl_pct']
-        pnl_rs = pk['_pnl_rs']
+        charges_rs = pk['_charges_rs']
+        net_rs = pk['_pnl_rs']
 
         bg_c = "row-dark" if i % 2 == 0 else "row-light"
         s_col = "text-green" if side == "BUY" else "text-red"
-        p_col = "text-green" if pnl_rs > 0 else ("text-red" if pnl_rs < 0 else "")
-        p_sign = "+" if pnl_rs > 0 else ""
+        p_col = "text-green" if net_rs > 0 else ("text-red" if net_rs < 0 else "")
+        p_sign = "+" if net_rs > 0 else ""
+        chg_str = f"-₹{charges_rs:,.0f}" if charges_rs > 0 else "₹0"
         st_txt = str(pk.get('status', 'ACTIVE'))
         if "TGT HIT" in st_txt: st_col = "#3fb950"
         elif "SL HIT" in st_txt: st_col = "#f85149"
@@ -8553,38 +8600,40 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             f"<td class='t-symbol'><a href='?grid_sym={ft}' target='_self'>{sym} 📌</a></td>"
             f"<td class='{s_col}'>{side}</td>"
             f"<td style='color:#38bdf8;font-weight:bold;'>{qty}</td>"
-            f"<td style='font-size:10px;color:#c9d1d9;max-width:200px;' title='{_html.escape(str(pk.get('strats', '')))}'>{_html.escape(str(pk.get('strats', '')))}</td>"
+            f"<td style='font-size:10px;color:#c9d1d9;max-width:190px;' title='{_html.escape(str(pk.get('strats', '')))}'>{_html.escape(str(pk.get('strats', '')))}</td>"
             f"<td>₹{ent:.2f}</td>"
             f"<td style='color:#f85149;font-weight:bold;'>₹{sl:.2f}</td>"
             f"<td style='color:#3fb950;font-weight:bold;'>₹{tg:.2f}</td>"
             f"<td style='color:#ffd700;font-weight:bold;'>₹{ltp:.2f}</td>"
             f"<td style='color:{st_col};font-weight:bold;font-size:10.5px;'>{st_txt}</td>"
             f"<td class='{p_col}'>{p_sign}{pnl_pct:.2f}%</td>"
-            f"<td class='{p_col}'>{p_sign}₹{pnl_rs:,.0f}</td>"
+            f"<td style='color:#f59e0b;'>{chg_str}</td>"
+            f"<td class='{p_col}'>{p_sign}₹{net_rs:,.0f}</td>"
             f"<td><a href='{del_href}' target='_self' title='Delete {sym}' style='color:#f85149;border:none;font-size:13px;'>🗑️</a></td>"
             f"</tr>"
         )
 
-    tot_col = "text-green" if total_pnl_rs >= 0 else "text-red"
-    tot_sign = "+" if total_pnl_rs > 0 else ""
-    col_span_tot = 14 if is_multi_day else 13
+    tot_col = "text-green" if total_net_rs >= 0 else "text-red"
+    tot_sign = "+" if total_net_rs > 0 else ""
+    col_span_tot = 15 if is_multi_day else 14
     col_span_lbl = 11 if is_multi_day else 10
     date_th = "<th>DATE</th>" if is_multi_day else ""
 
     table_html = (
         "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
-        f"<tr><th colspan='{col_span_tot}' class='term-head-port' style='background:#0f2942;'>📊 5m ALERT PERFORMANCE LEDGER — {period_label} (SAVED IN GOOGLE SHEETS)</th></tr>"
+        f"<tr><th colspan='{col_span_tot}' class='term-head-port' style='background:#0f2942;'>📊 5m ALERT PERFORMANCE LEDGER — {period_label} (NET AFTER NSE CHARGES)</th></tr>"
         "<tr style='background:#21262d;'>"
         f"{date_th}<th>TIME</th><th style='text-align:left;'>STOCK</th><th>SIDE</th><th style='color:#38bdf8;'>QTY</th>"
         "<th>STRATEGIES</th><th>ENTRY</th><th style='color:#f85149;'>🛑 SL</th>"
         "<th style='color:#3fb950;'>🎯 TGT</th><th>LTP / CLOSE</th>"
-        "<th>STATUS</th><th>P&L %</th><th>P&L (₹)</th><th>DEL</th>"
+        "<th>STATUS</th><th>P&L %</th><th style='color:#f59e0b;'>CHARGES</th><th>NET P&L (₹)</th><th>DEL</th>"
         "</tr></thead><tbody>"
         + rows_html
         + f"<tr class='port-total'><td colspan='{col_span_lbl}' style='text-align:right;padding-right:12px;'>"
-          f"{period_label} TOTAL (🎯 TGT: {tgt_cnt} | 🛑 SL: {sl_cnt} | {summary_mid} | Capital: ₹{cap_per_trade:,}/trade):</td>"
+          f"{period_label} TOTAL (Gross: ₹{total_gross_rs:+,.0f} | 🎯 TGT: {tgt_cnt} | 🛑 SL: {sl_cnt} | {summary_mid}):</td>"
           f"<td class='{tot_col}'>{tot_sign}{total_pnl_pct:.2f}%</td>"
-          f"<td class='{tot_col}'>{tot_sign}₹{total_pnl_rs:,.0f}</td><td></td></tr>"
+          f"<td style='color:#f59e0b;'>-₹{total_charges_rs:,.0f}</td>"
+          f"<td class='{tot_col}'>{tot_sign}₹{total_net_rs:,.0f}</td><td></td></tr>"
         + "</tbody></table>"
     )
     st.markdown(table_html, unsafe_allow_html=True)
