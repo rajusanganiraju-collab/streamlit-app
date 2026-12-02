@@ -8431,9 +8431,16 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 'pnl_rs': g['pnl_rs'], 'cum_rs': run_cum
             })
 
+        # Peak Equity series for visual Drawdown tracking
+        y_peak_pnl = []
+        cur_peak = 0.0
+        for v_c in y_cum_pnl:
+            cur_peak = max(cur_peak, v_c)
+            y_peak_pnl.append(cur_peak)
+
         g_col1, g_col2, g_col3 = st.columns([1.45, 0.85, 0.95], gap="small")
 
-        # CHART 1: Daily Net P&L Bar + Cumulative Equity Curve
+        # CHART 1: Daily Net P&L Bar + Cumulative Equity Curve + Peak Line
         with g_col1:
             fig_eq = go.Figure()
             fig_eq.add_hline(y=0, line_dash="dot", line_color="#475569", line_width=1)
@@ -8446,6 +8453,12 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 hovertemplate="<b>%{x}</b><br>Net Day P&L: ₹%{y:+,.0f}<extra></extra>"
             ))
             fig_eq.add_trace(go.Scatter(
+                x=x_days_lbl, y=y_peak_pnl, name="Equity Peak",
+                mode="lines",
+                line=dict(color="rgba(255, 215, 0, 0.45)", width=1.2, dash="dash"),
+                hoverinfo="skip"
+            ))
+            fig_eq.add_trace(go.Scatter(
                 x=x_days_lbl, y=y_cum_pnl, name="Cumulative Net (₹)",
                 mode="lines+markers",
                 line=dict(color="#38bdf8", width=2.5),
@@ -8453,10 +8466,10 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 hovertemplate="<b>%{x}</b><br>Cumulative Net: ₹%{y:+,.0f}<extra></extra>"
             ))
             fig_eq.update_layout(
-                title=dict(text=f"📈 Net P&L & Cumulative Growth — {period_label}", font=dict(size=12.5, color="#ffd700")),
+                title=dict(text=f"📈 Net P&L & Equity Curve — {period_label}", font=dict(size=12.5, color="#ffd700")),
                 height=265, margin=dict(l=8, r=8, t=34, b=20),
                 paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
-                legend=dict(orientation="h", y=1.02, x=0, font=dict(size=10, color="#c9d1d9")),
+                legend=dict(orientation="h", y=1.02, x=0, font=dict(size=9.5, color="#c9d1d9")),
                 xaxis=dict(showgrid=False, tickfont=dict(color="#9ca3af", size=10)),
                 yaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9.5))
             )
@@ -8492,39 +8505,142 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             )
             st.plotly_chart(fig_out, use_container_width=True, key=f"al_out_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
-        # CHART 3: Strategy-Wise Net P&L Breakdown
+        # CHART 3: Strategy-Wise Net P&L (Cleaned Labels + Trade Count & Win Rate)
         with g_col3:
-            strat_pnl_map = {}
+            strat_stats = {}
             for x in norm_alerts:
                 raw_st = str(x.get('strats', '') or '')
+                side_tag = "BUY" if str(x.get('side', 'BUY')).upper() == "BUY" else "SELL"
+                st_u = str(x.get('status', ''))
                 parts = [p.strip() for p in raw_st.split('+') if p.strip()]
                 if not parts:
                     parts = ["Other"]
                 for p in parts:
-                    clean_p = p.split('(')[0].strip()
-                    strat_pnl_map[clean_p] = strat_pnl_map.get(clean_p, 0.0) + x['_pnl_rs']
+                    clean_p = _re.sub(r'^[^\w]+', '', p.split('(')[0]).strip()
+                    if clean_p == "Gap&Go":
+                        clean_p = f"Gap&Go ({side_tag})"
+                    rec_s = strat_stats.setdefault(clean_p, {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0})
+                    rec_s['pnl'] += x['_pnl_rs']
+                    rec_s['cnt'] += 1
+                    if 'TGT HIT' in st_u: rec_s['tgt'] += 1
+                    elif 'SL HIT' in st_u: rec_s['sl'] += 1
 
-            st_sorted = sorted(strat_pnl_map.items(), key=lambda kv: kv[1])
+            st_sorted = sorted(strat_stats.items(), key=lambda kv: kv[1]['pnl'])
             st_names = [k for k, _ in st_sorted]
-            st_vals = [round(v, 0) for _, v in st_sorted]
+            st_vals = [round(v['pnl'], 0) for _, v in st_sorted]
             st_cols = ["#22c55e" if v >= 0 else "#ef4444" for v in st_vals]
+            st_hover = [
+                f"<b>{k}</b><br>Net P&L: ₹{v['pnl']:+,.0f}<br>Trades: {v['cnt']} (🎯 {v['tgt']} | 🛑 {v['sl']})"
+                for k, v in st_sorted
+            ]
 
             fig_st = go.Figure(go.Bar(
                 x=st_vals, y=st_names, orientation="h",
                 marker_color=st_cols,
-                text=[f"₹{v:+,.0f}" for v in st_vals],
+                text=[f"₹{v:+,.0f} ({st_stats[n]['cnt']}T)" for n, v in zip(st_names, st_vals)],
                 textposition="auto",
-                textfont=dict(size=9.5, color="#ffffff"),
-                hovertemplate="<b>%{y}</b><br>Net P&L: ₹%{x:+,.0f}<extra></extra>"
+                textfont=dict(size=9, color="#ffffff"),
+                hovertext=st_hover, hovertemplate="%{hovertext}<extra></extra>"
             ))
             fig_st.update_layout(
-                title=dict(text="⚡ Strategy-Wise Net P&L (₹)", font=dict(size=12.5, color="#4ade80")),
+                title=dict(text="⚡ Strategy Net P&L (Cleaned)", font=dict(size=12.5, color="#4ade80")),
                 height=265, margin=dict(l=6, r=8, t=34, b=20),
                 paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
                 xaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9)),
                 yaxis=dict(showgrid=False, tickfont=dict(color="#e6edf3", size=9.5))
             )
             st.plotly_chart(fig_st, use_container_width=True, key=f"al_st_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
+
+        # ROW 2 CHARTS: Hourly Time-of-Day Performance + BUY vs SELL Side Comparison
+        g2_col1, g2_col2 = st.columns([1.45, 1.0], gap="small")
+
+        # CHART 4: Time-of-Day Entry Window P&L
+        with g2_col1:
+            hr_slots = {
+                "09:15–10:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "10:00–11:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "11:00–12:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "12:00–13:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "13:00–14:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+            }
+            for x in norm_alerts:
+                try:
+                    t_p = pd.to_datetime(str(x.get('lock_time', '')).strip(), format='%I:%M %p')
+                    hr = t_p.hour
+                    slot_k = "09:15–10:00" if hr == 9 else (
+                        "10:00–11:00" if hr == 10 else (
+                            "11:00–12:00" if hr == 11 else (
+                                "12:00–13:00" if hr == 12 else "13:00–14:00"
+                            )
+                        )
+                    )
+                    hr_slots[slot_k]['pnl'] += x['_pnl_rs']
+                    hr_slots[slot_k]['cnt'] += 1
+                    st_u = str(x.get('status', ''))
+                    if 'TGT HIT' in st_u: hr_slots[slot_k]['tgt'] += 1
+                    elif 'SL HIT' in st_u: hr_slots[slot_k]['sl'] += 1
+                except Exception:
+                    pass
+
+            h_keys = list(hr_slots.keys())
+            h_vals = [round(hr_slots[k]['pnl'], 0) for k in h_keys]
+            h_cols = ["#22c55e" if v >= 0 else "#ef4444" for v in h_vals]
+            h_txt = [f"₹{v:+,.0f} ({hr_slots[k]['cnt']}T)" for k, v in zip(h_keys, h_vals)]
+
+            fig_hr = go.Figure(go.Bar(
+                x=h_keys, y=h_vals, marker_color=h_cols,
+                text=h_txt, textposition="outside",
+                textfont=dict(size=9.5, color="#e6edf3"),
+                hovertemplate="<b>%{x}</b><br>Net P&L: ₹%{y:+,.0f}<extra></extra>"
+            ))
+            fig_hr.add_hline(y=0, line_dash="dot", line_color="#475569", line_width=1)
+            fig_hr.update_layout(
+                title=dict(text="⏰ Entry Time-of-Day Net P&L (Best vs Trap Hours)", font=dict(size=12, color="#38bdf8")),
+                height=230, margin=dict(l=8, r=8, t=32, b=20),
+                paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+                xaxis=dict(showgrid=False, tickfont=dict(color="#c9d1d9", size=10)),
+                yaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9.5))
+            )
+            st.plotly_chart(fig_hr, use_container_width=True, key=f"al_hr_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
+
+        # CHART 5: BUY vs SELL Side Comparison
+        with g2_col2:
+            side_map = {
+                "🟢 BUY Trades": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "🔴 SELL Trades": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+            }
+            for x in norm_alerts:
+                sk = "🟢 BUY Trades" if str(x.get('side', 'BUY')).upper() == "BUY" else "🔴 SELL Trades"
+                side_map[sk]['pnl'] += x['_pnl_rs']
+                side_map[sk]['cnt'] += 1
+                st_u = str(x.get('status', ''))
+                if 'TGT HIT' in st_u: side_map[sk]['tgt'] += 1
+                elif 'SL HIT' in st_u: side_map[sk]['sl'] += 1
+
+            s_keys = list(side_map.keys())
+            s_vals = [round(side_map[k]['pnl'], 0) for k in s_keys]
+            s_cols = ["#22c55e" if v >= 0 else "#ef4444" for v in s_vals]
+            s_lbls = []
+            for k, v in zip(s_keys, s_vals):
+                cl = side_map[k]['tgt'] + side_map[k]['sl']
+                wr_s = (side_map[k]['tgt'] / cl * 100.0) if cl > 0 else 0.0
+                s_lbls.append(f"₹{v:+,.0f} ({side_map[k]['cnt']}T • {wr_s:.0f}% WR)")
+
+            fig_sd = go.Figure(go.Bar(
+                x=s_keys, y=s_vals, marker_color=s_cols,
+                text=s_lbls, textposition="outside",
+                textfont=dict(size=10, color="#ffffff"),
+                hovertemplate="<b>%{x}</b><br>Net P&L: ₹%{y:+,.0f}<extra></extra>"
+            ))
+            fig_sd.add_hline(y=0, line_dash="dot", line_color="#475569", line_width=1)
+            fig_sd.update_layout(
+                title=dict(text="⚖️ BUY vs SELL Side Net P&L", font=dict(size=12, color="#ffd700")),
+                height=230, margin=dict(l=8, r=8, t=32, b=20),
+                paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+                xaxis=dict(showgrid=False, tickfont=dict(color="#e6edf3", size=10.5)),
+                yaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9.5))
+            )
+            st.plotly_chart(fig_sd, use_container_width=True, key=f"al_sd_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
         # DAY-BY-DAY SUMMARY TABLE (WITH GROSS, CHARGES & NET P&L)
         ds_html = ""
