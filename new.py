@@ -8555,14 +8555,14 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         # ROW 2 CHARTS: Hourly Time-of-Day Performance + BUY vs SELL Side Comparison
         g2_col1, g2_col2 = st.columns([1.45, 1.0], gap="small")
 
-        # CHART 4: Time-of-Day Entry Window P&L
+        # CHART 4: Time-of-Day Entry Window P&L (With Stock Count, Outcomes & Stock List)
         with g2_col1:
             hr_slots = {
-                "09:15–10:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
-                "10:00–11:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
-                "11:00–12:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
-                "12:00–13:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
-                "13:00–14:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0},
+                "09:15–10:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'syms': []},
+                "10:00–11:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'syms': []},
+                "11:00–12:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'syms': []},
+                "12:00–13:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'syms': []},
+                "13:00–14:00": {'pnl': 0.0, 'cnt': 0, 'tgt': 0, 'sl': 0, 'eod': 0, 'exp': 0, 'syms': []},
             }
             for x in norm_alerts:
                 try:
@@ -8578,29 +8578,60 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                     hr_slots[slot_k]['pnl'] += x['_pnl_rs']
                     hr_slots[slot_k]['cnt'] += 1
                     st_u = str(x.get('status', ''))
-                    if 'TGT HIT' in st_u: hr_slots[slot_k]['tgt'] += 1
-                    elif 'SL HIT' in st_u: hr_slots[slot_k]['sl'] += 1
+                    if 'TGT HIT' in st_u:
+                        hr_slots[slot_k]['tgt'] += 1
+                        s_icon = "🎯"
+                    elif 'SL HIT' in st_u:
+                        hr_slots[slot_k]['sl'] += 1
+                        s_icon = "🛑"
+                    elif 'NO ENTRY' in st_u or 'WAITING' in st_u:
+                        hr_slots[slot_k]['exp'] += 1
+                        s_icon = "🚫"
+                    else:
+                        hr_slots[slot_k]['eod'] += 1
+                        s_icon = "🔒"
+                    hr_slots[slot_k]['syms'].append(f"{s_icon}{x.get('sym', '')}")
                 except Exception:
                     pass
 
             h_keys = list(hr_slots.keys())
             h_vals = [round(hr_slots[k]['pnl'], 0) for k in h_keys]
             h_cols = ["#22c55e" if v >= 0 else "#ef4444" for v in h_vals]
-            h_txt = [f"₹{v:+,.0f} ({hr_slots[k]['cnt']}T)" for k, v in zip(h_keys, h_vals)]
+            h_txt = [f"₹{v:+,.0f}<br>({hr_slots[k]['cnt']} Stocks)" for k, v in zip(h_keys, h_vals)]
+
+            h_hover = []
+            for k in h_keys:
+                d_s = hr_slots[k]
+                cl_s = d_s['tgt'] + d_s['sl']
+                wr_h = (d_s['tgt'] / cl_s * 100.0) if cl_s > 0 else 0.0
+                sym_list_str = ", ".join(d_s['syms'][:10]) + (f" +{len(d_s['syms']) - 10} more" if len(d_s['syms']) > 10 else "")
+                h_hover.append(
+                    f"<b>⏰ {k}</b><br>"
+                    f"Total Radar Stocks: <b>{d_s['cnt']}</b> | Net P&L: <b>₹{d_s['pnl']:+,.0f}</b><br>"
+                    f"🎯 TGT: {d_s['tgt']} | 🛑 SL: {d_s['sl']} | 🔒 EOD: {d_s['eod']} | 🚫 No Entry: {d_s['exp']} (WR: {wr_h:.0f}%)<br>"
+                    f"Stocks: {sym_list_str or 'None'}"
+                )
+
+            max_h_val = max(h_vals) if h_vals else 1000
+            min_h_val = min(0, min(h_vals)) if h_vals else 0
 
             fig_hr = go.Figure(go.Bar(
                 x=h_keys, y=h_vals, marker_color=h_cols,
                 text=h_txt, textposition="outside",
                 textfont=dict(size=9.5, color="#e6edf3"),
-                hovertemplate="<b>%{x}</b><br>Net P&L: ₹%{y:+,.0f}<extra></extra>"
+                hovertext=h_hover, hovertemplate="%{hovertext}<extra></extra>"
             ))
             fig_hr.add_hline(y=0, line_dash="dot", line_color="#475569", line_width=1)
             fig_hr.update_layout(
-                title=dict(text="⏰ Entry Time-of-Day Net P&L (Best vs Trap Hours)", font=dict(size=12, color="#38bdf8")),
-                height=230, margin=dict(l=8, r=8, t=32, b=20),
+                title=dict(text="⏰ Entry Time-of-Day Net P&L (Stocks & Outcomes)", font=dict(size=12, color="#38bdf8")),
+                height=245, margin=dict(l=8, r=8, t=34, b=20),
                 paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
                 xaxis=dict(showgrid=False, tickfont=dict(color="#c9d1d9", size=10)),
-                yaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9.5))
+                yaxis=dict(
+                    showgrid=True, gridcolor="#1e293b", tickprefix="₹",
+                    tickfont=dict(color="#9ca3af", size=9.5),
+                    range=[min_h_val * 1.25 if min_h_val < 0 else 0, max(max_h_val * 1.28, 1000)]
+                )
             )
             st.plotly_chart(fig_hr, use_container_width=True, key=f"al_hr_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
