@@ -132,7 +132,6 @@ def save_sheet_records(ws, other_rows, today_map):
     merged_today = dict(latest_today)
     for sym_s, item in today_map.items():
         if sym_s in merged_today:
-            # Keep already finalized TGT/SL/EOD outcomes intact; otherwise update live status
             if merged_today[sym_s].get("Outcome") not in ("TGT", "SL", "EOD", "EXP"):
                 merged_today[sym_s] = item
         else:
@@ -178,7 +177,6 @@ def fetch_market_data():
 
 def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
     is_eod_now = now_dt.time() >= dt_time(15, 15)
-    now_tm_str = now_dt.strftime("%I:%M %p")
 
     for sym, item in today_map.items():
         ft = f"{sym}.NS"
@@ -202,7 +200,6 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
         tg = float(item["Target"])
         is_b = (item["Side"] == "BUY")
 
-        # Filter 5m bars from alert lock time onwards
         try:
             lt_dt = pd.to_datetime(item["Lock_Time"], format="%I:%M %p")
             lt_mins = lt_dt.hour * 60 + lt_dt.minute
@@ -273,13 +270,11 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
 
 def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now_dt):
     now_t = now_dt.time()
-    # Entry scan active strictly between 09:20 AM and 01:45 PM IST; max 8 alerts/day
     if not (dt_time(9, 20) <= now_t <= dt_time(13, 45)):
         return
     if len(today_map) >= 8:
         return
 
-    # Nifty 50 intraday % change
     nifty_c = 0.0
     if not df_nifty.empty:
         n_prev = df_nifty[df_nifty.index.strftime("%Y-%m-%d") < today_str]
@@ -290,7 +285,6 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             if p_close > 0:
                 nifty_c = (c_close - p_close) / p_close * 100.0
 
-    # Time fraction elapsed in trading session (375 mins total)
     mins_elapsed = max(10, (now_dt.hour * 60 + now_dt.minute) - 555)
     time_frac = min(1.0, mins_elapsed / 375.0)
 
@@ -339,7 +333,11 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
         tp = (d5_tod["High"] + d5_tod["Low"] + d5_tod["Close"]) / 3.0
         vwap = float((tp * d5_tod["Volume"]).sum() / max(1.0, cum_vol))
-        ema10 = float(d5_tod["Close"].ewm(span=10, adjust=False).mean().iloc[-1])
+
+        ema10_series = d5_tod["Close"].ewm(span=10, adjust=False).mean()
+        ema10 = float(ema10_series.iloc[-1])
+        ema10_prev3 = float(ema10_series.iloc[-4]) if len(ema10_series) >= 4 else float(ema10_series.iloc[0])
+        ema10_slope_pct = ((ema10 - ema10_prev3) / ema10_prev3 * 100.0) if ema10_prev3 > 0 else 0.0
 
         tr = pd.concat([
             d5_tod["High"] - d5_tod["Low"],
@@ -355,8 +353,9 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         metrics.append({
             "sym": sym, "ltp": ltp, "prev_close": prev_close, "day_c": day_c,
             "day_open": day_open, "day_high": day_high, "day_low": day_low,
-            "vwap": vwap, "ema10": ema10, "atr13": atr13, "vol_x": vol_x,
-            "pdh": pdh, "pdl": pdl, "is_nr7": is_nr7, "d5": d5_tod
+            "vwap": vwap, "ema10": ema10, "ema10_slope_pct": ema10_slope_pct,
+            "atr13": atr13, "vol_x": vol_x, "pdh": pdh, "pdl": pdl,
+            "is_nr7": is_nr7, "d5": d5_tod
         })
 
     if valid_cnt == 0:
@@ -391,11 +390,20 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         if not is_b and not is_s:
             continue
 
-        matched = []
         last_bar = d5.iloc[-1]
         prev_bar = d5.iloc[-2]
         bar_rng = max(0.01, float(last_bar["High"] - last_bar["Low"]))
         bar_vol_avg = float(d5["Volume"].tail(12).mean())
+
+        # FILTER 1: Active current 5m volume (>= 1.2x 12-bar avg) + 10-EMA steep slope (kills sideways EOD trades)
+        if bar_vol_avg <= 0 or float(last_bar["Volume"]) < bar_vol_avg * 1.2:
+            continue
+        if is_b and m["ema10_slope_pct"] < 0.08:
+            continue
+        if is_s and m["ema10_slope_pct"] > -0.08:
+            continue
+
+        matched = []
 
         # 1. Order-Flow Sniper
         if is_b and (last_bar["Close"] - last_bar["Low"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
@@ -431,17 +439,22 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             elif is_s and ltp < m["pdl"]:
                 matched.append("💎 NR7-BO")
 
-        # 6. Gap & Go
+        # 6. Gap & Go (FILTER 2: Gap&Go BUY removed; SELL-side Gap&Go only)
         gap_pct = (m["day_open"] - m["prev_close"]) / m["prev_close"] * 100.0
-        if is_b and gap_pct >= 0.8 and ltp >= m["day_open"]:
-            matched.append("🚀 Gap&Go")
-        elif is_s and gap_pct <= -0.8 and ltp <= m["day_open"]:
+        if is_s and gap_pct <= -0.8 and ltp <= m["day_open"]:
             matched.append("🩸 Gap&Go")
 
-        # 7. PDH / PDL Breakout
+        # 7. PDH / PDL Breakout (FILTER 2: Extra VWAP rejection & strong close check for PDL-BO)
         if is_b and ltp > m["pdh"] and prev_bar["Close"] <= m["pdh"]:
             matched.append("💥 PDH-BO")
-        elif is_s and ltp < m["pdl"] and prev_bar["Close"] >= m["pdl"]:
+        elif (
+            is_s
+            and ltp < m["pdl"]
+            and prev_bar["Close"] >= m["pdl"]
+            and ltp <= vwap * 0.997
+            and last_bar["High"] <= vwap * 1.001
+            and ((last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.60)
+        ):
             matched.append("💥 PDL-BO")
 
         # 8. Dip-Bounce / Rally-Reject
@@ -450,7 +463,13 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         elif is_s and last_bar["High"] >= ema10 * 0.998 and ltp < ema10:
             matched.append("🪃 Rally-Reject")
 
-        if len(matched) < 2:
+        # FILTER 4: 09:20–09:30 AM opening noise guard (Sniper + VWAP-Cross + 3-strategy confluence required)
+        if now_t < dt_time(9, 30):
+            has_sniper = any("Sniper" in s for s in matched)
+            has_vwap = any("VWAP-Cross" in s for s in matched)
+            if len(matched) < 3 or not (has_sniper and has_vwap):
+                continue
+        elif len(matched) < 2:
             continue
 
         prob = min(99, int(84 + len(matched) * 3 + min(6, vol_x)))
@@ -504,7 +523,6 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             "_triggered": triggered
         })
 
-    # Max 2 new picks per 5m slot, up to 8 total per day
     slots_left = max(0, 8 - len(today_map))
     top_picks = sorted(candidates, key=lambda x: x["score"], reverse=True)[:min(2, slots_left)]
 
