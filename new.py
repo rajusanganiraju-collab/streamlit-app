@@ -10396,6 +10396,8 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                     <div id="ditem_tl_free" class="draw-item" onclick="selectDrawTool('tl_free')"><span>Trendline (FreeHand)</span><span style="color:#64748b;font-size:10px;">✍️</span></div>
                     <div id="ditem_fib" class="draw-item" onclick="selectDrawTool('fib')"><span>Fibonacci (High/Low) <b id="fib_cnt_{chart_dom_id}">(0)</b></span><span style="color:#64748b;font-size:10px;">☰</span></div>
                     <div id="ditem_fib_free" class="draw-item" onclick="selectDrawTool('fib_free')"><span>Fibonacci (FreeHand)</span><span style="color:#2563eb;font-size:10px;">✍️☰</span></div>
+                    <div id="ditem_fib_ext" class="draw-item" onclick="selectDrawTool('fib_ext')"><span>Fib Extension (High/Low) <b id="fib_ext_cnt_{chart_dom_id}">(0)</b></span><span style="color:#16a34a;font-size:10px;">📐</span></div>
+                    <div id="ditem_fib_ext_free" class="draw-item" onclick="selectDrawTool('fib_ext_free')"><span>Fib Extension (FreeHand)</span><span style="color:#0284c7;font-size:10px;">✍️📐</span></div>
                     <div class="draw-clear" onclick="clearAllDrawings()">Clear all</div>
                 </div>
 
@@ -10508,6 +10510,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
         const drawBadge = document.getElementById('draw_badge_{chart_dom_id}');
         const drawBtn = document.getElementById('draw_btn_{chart_dom_id}');
         const fibCntEl = document.getElementById('fib_cnt_{chart_dom_id}');
+        const fibExtCntEl = document.getElementById('fib_ext_cnt_{chart_dom_id}');
         const ohlcBox = document.getElementById('ohlc_{chart_dom_id}');
         const sltgBar = document.getElementById('sltg_bar_{chart_dom_id}');
         const inpEnt = document.getElementById('inp_ent_{chart_dom_id}');
@@ -10594,6 +10597,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
 
         let currentTool = null;
         let pendingPt = null;
+        let pendingPt2 = null;
         let isFreeDrawing = false;
         let isFibFreeDragging = false;
         let freePts = [];
@@ -10641,11 +10645,12 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
         window.selectDrawTool = function(toolName) {{
             currentTool = toolName;
             pendingPt = null;
+            pendingPt2 = null;
             freePts = [];
             isFreeDrawing = false;
             isFibFreeDragging = false;
             document.getElementById('draw_menu_{chart_dom_id}').classList.remove('open');
-            ['hline','vline','tl_hl','tl_free','fib','fib_free'].forEach(k => {{
+            ['hline','vline','tl_hl','tl_free','fib','fib_free','fib_ext','fib_ext_free'].forEach(k => {{
                 const el = document.getElementById('ditem_' + k);
                 if (el) el.className = 'draw-item' + (k === toolName ? ' active' : '');
             }});
@@ -10655,7 +10660,9 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                 tl_hl: '╱ Click Point 1 & Point 2 for High/Low Trendline (Click here to exit)',
                 tl_free: '✍️ Drag on chart for FreeHand Trendline (Click here to exit)',
                 fib: '☰ Click Swing High & Swing Low for Fibonacci (Click here to exit)',
-                fib_free: '✍️☰ Drag freely (or Click 2 points) anywhere for FreeHand Fibonacci (Click here to exit)'
+                fib_free: '✍️☰ Drag freely (or Click 2 points) anywhere for FreeHand Fibonacci (Click here to exit)',
+                fib_ext: '📐 Step 1/3: Click Swing Start (Point A - High/Low) (Click here to exit)',
+                fib_ext_free: '✍️📐 Step 1/3: Click Swing Start (Point A - FreeHand) (Click here to exit)'
             }};
             drawBadge.innerHTML = names[toolName] || '';
             drawBadge.style.display = 'block';
@@ -10666,6 +10673,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
         window.cancelDrawTool = function() {{
             currentTool = null;
             pendingPt = null;
+            pendingPt2 = null;
             isFreeDrawing = false;
             isFibFreeDragging = false;
             freePts = [];
@@ -10673,7 +10681,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
             drawBtn.classList.remove('active-tool');
             container.style.cursor = 'default';
             chart.applyOptions({{ handleScroll: true, handleScale: true }});
-            ['hline','vline','tl_hl','tl_free','fib','fib_free'].forEach(k => {{
+            ['hline','vline','tl_hl','tl_free','fib','fib_free','fib_ext','fib_ext_free'].forEach(k => {{
                 const el = document.getElementById('ditem_' + k);
                 if (el) el.className = 'draw-item';
             }});
@@ -10729,11 +10737,20 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
             const rect = container.getBoundingClientRect();
             let svgHtml = '';
             let fibCount = 0;
+            let fibExtCount = 0;
 
             const allItems = [...list];
-            if (pendingPt && previewPt && (currentTool === 'tl_hl' || currentTool === 'fib' || currentTool === 'fib_free')) {{
-                const pType = (currentTool === 'fib_free') ? 'fib' : currentTool;
-                allItems.push({{ type: pType, p1: pendingPt, p2: previewPt, preview: true }});
+            if (pendingPt && previewPt) {{
+                if (currentTool === 'tl_hl' || currentTool === 'fib' || currentTool === 'fib_free') {{
+                    const pType = (currentTool === 'fib_free') ? 'fib' : currentTool;
+                    allItems.push({{ type: pType, p1: pendingPt, p2: previewPt, preview: true }});
+                }} else if (currentTool === 'fib_ext' || currentTool === 'fib_ext_free') {{
+                    if (!pendingPt2) {{
+                        allItems.push({{ type: 'tl_hl', p1: pendingPt, p2: previewPt, preview: true }});
+                    }} else {{
+                        allItems.push({{ type: 'fib_ext', p1: pendingPt, p2: pendingPt2, p3: previewPt, preview: true }});
+                    }}
+                }}
             }}
             if (isFreeDrawing && freePts.length > 1) {{
                 allItems.push({{ type: 'free_path', pts: freePts, preview: true }});
@@ -10793,6 +10810,59 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                             if (y !== null) {{
                                 svgHtml += `<line x1="${{leftX}}" y1="${{y}}" x2="${{rightX}}" y2="${{y}}" stroke="${{fl.col}}" stroke-width="1.4" stroke-dasharray="3,2" />`;
                                 svgHtml += `<text x="${{leftX + 4}}" y="${{y - 3}}" fill="${{fl.col}}" font-size="9.5" font-family="monospace" font-weight="bold">${{(fl.lvl * 100).toFixed(1)}}% (₹${{lvlPrice.toFixed(1)}})</text>`;
+                            }}
+                        }});
+                    }}
+                }} else if (d.type === 'fib_ext' && d.p1 && d.p2 && d.p3) {{
+                    if (!d.preview) fibExtCount++;
+                    const x1 = chart.timeScale().timeToCoordinate(d.p1.time);
+                    const y1 = candleSeries.priceToCoordinate(d.p1.price);
+                    const x2 = chart.timeScale().timeToCoordinate(d.p2.time);
+                    const y2 = candleSeries.priceToCoordinate(d.p2.price);
+                    const x3 = chart.timeScale().timeToCoordinate(d.p3.time);
+                    const y3 = candleSeries.priceToCoordinate(d.p3.price);
+
+                    if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {{
+                        svgHtml += `<line x1="${{x1}}" y1="${{y1}}" x2="${{x2}}" y2="${{y2}}" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="3,3" />`;
+                        svgHtml += `<circle cx="${{x1}}" cy="${{y1}}" r="3" fill="#94a3b8" />`;
+                        svgHtml += `<text x="${{x1 + 4}}" y="${{y1 - 4}}" fill="#94a3b8" font-size="9" font-family="monospace" font-weight="bold">A</text>`;
+                    }}
+                    if (x2 !== null && y2 !== null && x3 !== null && y3 !== null) {{
+                        svgHtml += `<line x1="${{x2}}" y1="${{y2}}" x2="${{x3}}" y2="${{y3}}" stroke="#38bdf8" stroke-width="1.3" stroke-dasharray="3,3" />`;
+                        svgHtml += `<circle cx="${{x2}}" cy="${{y2}}" r="3" fill="#38bdf8" />`;
+                        svgHtml += `<text x="${{x2 + 4}}" y="${{y2 - 4}}" fill="#38bdf8" font-size="9" font-family="monospace" font-weight="bold">B</text>`;
+                    }}
+                    if (x3 !== null && y3 !== null) {{
+                        svgHtml += `<circle cx="${{x3}}" cy="${{y3}}" r="3.5" fill="#22c55e" />`;
+                        svgHtml += `<text x="${{x3 + 4}}" y="${{y3 - 4}}" fill="#22c55e" font-size="9" font-family="monospace" font-weight="bold">C</text>`;
+                    }}
+
+                    let leftX = x3;
+                    if (leftX === null && cData.length > 0 && d.p3.time < cData[cData.length - 1].time) {{
+                        leftX = 10;
+                    }}
+                    if (leftX !== null) {{
+                        const rightX = Math.max(leftX + 165, rect.width - 62);
+                        const impulseDiff = d.p2.price - d.p1.price;
+                        const extLevels = [
+                            {{ lvl: 0.0,   col: '#94a3b8' }},
+                            {{ lvl: 0.382, col: '#f59e0b' }},
+                            {{ lvl: 0.5,   col: '#10b981' }},
+                            {{ lvl: 0.618, col: '#06b6d4' }},
+                            {{ lvl: 0.786, col: '#3b82f6' }},
+                            {{ lvl: 1.0,   col: '#22c55e' }},
+                            {{ lvl: 1.272, col: '#eab308' }},
+                            {{ lvl: 1.618, col: '#f97316' }},
+                            {{ lvl: 2.0,   col: '#ec4899' }},
+                            {{ lvl: 2.618, col: '#a855f7' }}
+                        ];
+                        extLevels.forEach(fl => {{
+                            const lvlPrice = d.p3.price + (impulseDiff * fl.lvl);
+                            const y = candleSeries.priceToCoordinate(lvlPrice);
+                            if (y !== null && y >= 4 && y <= rect.height - 60) {{
+                                const isKey = (fl.lvl === 1.0 || fl.lvl === 1.618);
+                                svgHtml += `<line x1="${{leftX}}" y1="${{y}}" x2="${{rightX}}" y2="${{y}}" stroke="${{fl.col}}" stroke-width="${{isKey ? '1.8' : '1.3'}}" stroke-dasharray="${{isKey ? '5,2' : '3,2'}}" />`;
+                                svgHtml += `<text x="${{leftX + 4}}" y="${{y - 3}}" fill="${{fl.col}}" font-size="9.5" font-family="monospace" font-weight="bold">Ext ${{(fl.lvl * 100).toFixed(1)}}% (₹${{lvlPrice.toFixed(1)}})</text>`;
                             }}
                         }});
                     }}
@@ -10897,6 +10967,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
 
             drawSvg.innerHTML = svgHtml;
             if (fibCntEl) fibCntEl.innerText = `(${{fibCount}})`;
+            if (fibExtCntEl) fibExtCntEl.innerText = `(${{fibExtCount}})`;
         }}
 
         function applyAllIndStates() {{
@@ -11135,6 +11206,24 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                         renderAllDrawings();
                         cancelDrawTool();
                     }}
+                }} else if (currentTool === 'fib_ext' || currentTool === 'fib_ext_free') {{
+                    const finalP = (currentTool === 'fib_ext') ? snapHighLow(tVal, pVal) : pVal;
+                    if (!pendingPt) {{
+                        pendingPt = {{ time: tVal, price: finalP }};
+                        drawBadge.innerHTML = '📐 Step 2/3: Click Swing End (Point B)';
+                    }} else if (!pendingPt2) {{
+                        pendingPt2 = {{ time: tVal, price: finalP }};
+                        drawBadge.innerHTML = '📐 Step 3/3: Click Pullback / Retracement (Point C)';
+                    }} else {{
+                        window.parent._savedDrawings[SYM_KEY].push({{
+                            type: 'fib_ext',
+                            p1: pendingPt,
+                            p2: pendingPt2,
+                            p3: {{ time: tVal, price: finalP }}
+                        }});
+                        renderAllDrawings();
+                        cancelDrawTool();
+                    }}
                 }} else if (currentTool === 'tl_free') {{
                     chart.applyOptions({{ handleScroll: false, handleScale: false }});
                     isFreeDrawing = true;
@@ -11177,7 +11266,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                         freePts.push({{ time: tVal, price: pVal }});
                         renderAllDrawings();
                     }} else if (pendingPt) {{
-                        const snapP = (currentTool === 'tl_hl' || currentTool === 'fib') ? snapHighLow(tVal, pVal) : pVal;
+                        const snapP = (currentTool === 'tl_hl' || currentTool === 'fib' || currentTool === 'fib_ext') ? snapHighLow(tVal, pVal) : pVal;
                         renderAllDrawings({{ time: tVal, price: snapP }});
                     }}
                 }}
