@@ -1,0 +1,534 @@
+import os
+import json
+from datetime import datetime, time as dt_time
+from zoneinfo import ZoneInfo
+import requests
+import numpy as np
+import pandas as pd
+import yfinance as yf
+import gspread
+from google.oauth2.service_account import Credentials
+
+IST = ZoneInfo("Asia/Kolkata")
+GSHEET_NAME = os.environ.get("GSHEET_NAME", "Trading_DB")
+WORKSHEET_NAME = "5m_Alerts_History"
+HEADERS = [
+    "Date", "Symbol", "Side", "Lock_Time", "Strategies",
+    "Entry", "SL", "Target", "Live_LTP", "Status", "Outcome", "PnL_Pct"
+]
+
+# Top Liquid Nifty 50 + F&O Stocks (Zero Slippage, 5x MIS & Two-Way Shorting Ready)
+UNIVERSE = [
+    "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "BHARTIARTL", "INFY", "SBIN", "LICI",
+    "HINDUNILVR", "ITC", "LT", "BAJFINANCE", "HCLTECH", "MARUTI", "SUNPHARMA", "ADANIENT",
+    "KOTAKBANK", "TITAN", "ONGC", "TATAMOTORS", "NTPC", "AXISBANK", "ADANIPORTS", "ULTRACEMCO",
+    "ASIANPAINT", "COALINDIA", "BAJAJFINSV", "WIPRO", "POWERGRID", "M&M", "NESTLEIND", "JSWSTEEL",
+    "TATASTEEL", "GRASIM", "SBILIFE", "HDFCLIFE", "TECHM", "HINDALCO", "LTIM", "INDUSINDBK",
+    "DIVISLAB", "CIPLA", "DRREDDY", "BPCL", "EICHERMOT", "APOLLOHOSP", "BRITANNIA", "HEROMOTOCO",
+    "TATACONSUM", "BAJAJ-AUTO", "HAL", "BEL", "TRENT", "ZOMATO", "VBL", "CHOLAFIN",
+    "SIEMENS", "ABB", "DLF", "INDIGO", "BANKBARODA", "PNB", "CANBK", "RECLTD",
+    "PFC", "IRCTC", "BHEL", "GAIL", "IOC", "VEDL", "JINDALSTEL", "SAIL",
+    "NMDC", "NATIONALUM", "TVSMOTOR", "ASHOKLEY", "MOTHERSON", "BHARATFORG", "CUMMINSIND", "BOSCHLTD",
+    "MRF", "APOLLOTYRE", "ASTRAL", "POLYCAB", "HAVELLS", "VOLTAS", "DIXON", "CROMPTON",
+    "PIDILITIND", "BERGEPAINT", "GODREJCP", "DABUR", "MARICO", "COLPAL", "TATAPOWER", "NHPC",
+    "SJVN", "TORNTPOWER", "CESC", "IGL", "PETRONET", "MGL", "GUJGASLTD", "DEEPAKNTR",
+    "SRF", "PIIND", "UPL", "COROMANDEL", "CHAMBLFERT", "NAVINFLUOR", "TATACHEM", "AARTIIND",
+    "LUPIN", "AUROPHARMA", "TORNTPHARM", "ALKEM", "BIOCON", "ZYDUSLIFE", "GLENMARK", "LAURUSLABS",
+    "MAXHEALTH", "FORTIS", "SYNGENE", "PERSISTENT", "COFORGE", "MPHASIS", "KPITTECH", "TATAELXSI",
+    "OFSS", "LTTS", "INFOEDGE", "NAUKRI", "PAYTM", "POLICYBZR", "DELHIVERY", "IRFC",
+    "RVNL", "MAZDOCK", "COCHINSHIP", "BDL", "SOLARINDS", "TIINDIA", "ESCORTS", "EXIDEIND",
+    "AMARAJABAT", "BALKRISIND", "SHRIRAMFIN", "MUTHOOTFIN", "MANAPPURAM", "LICHSGFIN", "ABCAPITAL", "LTF",
+    "IDFCFIRSTB", "FEDERALBNK", "AUBANK", "BANDHANBNK", "RBLBANK", "ICICIGI", "ICICIPRULI", "SBICARD",
+    "HDFCAMC", "CDSL", "MCX", "BSE", "ANGELONE", "CAMS", "KFINTECH", "PRESTIGE",
+    "GODREJPROP", "OBEROIRLTY", "LODHA", "PHOENIXLTD", "BRIGADE", "INDHOTEL", "JUBLFOOD", "DEVYANI",
+    "PAGEIND", "ABFRL", "BATAINDIA", "METROBRAND", "KALYANKJIL", "TITAGARH", "CONCOR", "GMRINFRA"
+]
+
+
+def now_ist():
+    return datetime.now(IST)
+
+
+def send_telegram(msg_text):
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return
+    try:
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        requests.post(
+            url,
+            json={"chat_id": chat_id, "text": msg_text, "parse_mode": "HTML"},
+            timeout=8
+        )
+    except Exception as e:
+        print(f"[Telegram Warning] {e}")
+
+
+def get_worksheet():
+    sa_raw = os.environ.get("GCP_SERVICE_ACCOUNT", "").strip()
+    if not sa_raw:
+        raise RuntimeError("Missing GCP_SERVICE_ACCOUNT secret!")
+    sa_info = json.loads(sa_raw)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    creds = Credentials.from_service_account_info(sa_info, scopes=scopes)
+    gc = gspread.authorize(creds)
+    sh = gc.open(GSHEET_NAME)
+    try:
+        ws = sh.worksheet(WORKSHEET_NAME)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=WORKSHEET_NAME, rows=2000, cols=len(HEADERS))
+        ws.append_row(HEADERS)
+    return ws
+
+
+def load_sheet_records(ws, today_str):
+    vals = ws.get_all_values()
+    if not vals or len(vals) <= 1:
+        return [], {}
+    hdr = vals[0]
+    other_rows = []
+    today_map = {}
+    for r in vals[1:]:
+        if not r or not r[0]:
+            continue
+        row_dict = {hdr[i]: (r[i] if i < len(r) else "") for i in range(len(hdr))}
+        dt_s = str(row_dict.get("Date", "")).strip()[:10]
+        sym_s = str(row_dict.get("Symbol", "")).strip().upper()
+        if not dt_s or not sym_s:
+            continue
+        if dt_s == today_str:
+            st_txt = str(row_dict.get("Status", ""))
+            oc_txt = str(row_dict.get("Outcome", ""))
+            triggered = ("WAITING" not in st_txt) and ("NO ENTRY" not in st_txt) and (oc_txt not in ("WAIT", "EXP"))
+            today_map[sym_s] = {
+                "Date": dt_s,
+                "Symbol": sym_s,
+                "Side": str(row_dict.get("Side", "BUY")).upper(),
+                "Lock_Time": str(row_dict.get("Lock_Time", "09:20 AM")),
+                "Strategies": str(row_dict.get("Strategies", "")),
+                "Entry": float(row_dict.get("Entry", 0) or 0),
+                "SL": float(row_dict.get("SL", 0) or 0),
+                "Target": float(row_dict.get("Target", 0) or 0),
+                "Live_LTP": float(row_dict.get("Live_LTP", 0) or 0),
+                "Status": st_txt,
+                "Outcome": oc_txt,
+                "PnL_Pct": float(row_dict.get("PnL_Pct", 0) or 0),
+                "_triggered": triggered
+            }
+        else:
+            other_rows.append([row_dict.get(h, "") for h in HEADERS])
+    return other_rows, today_map
+
+
+def save_sheet_records(ws, other_rows, today_map):
+    all_rows = [HEADERS] + other_rows
+    for sym_s, item in today_map.items():
+        all_rows.append([
+            item["Date"],
+            item["Symbol"],
+            item["Side"],
+            item["Lock_Time"],
+            item["Strategies"],
+            round(float(item["Entry"]), 2),
+            round(float(item["SL"]), 2),
+            round(float(item["Target"]), 2),
+            round(float(item["Live_LTP"]), 2),
+            item["Status"],
+            item["Outcome"],
+            round(float(item["PnL_Pct"]), 2)
+        ])
+    ws.clear()
+    ws.update("A1", all_rows, value_input_option="USER_ENTERED")
+
+
+def fix_ist_index(df):
+    if df is None or df.empty:
+        return pd.DataFrame()
+    d = df.copy()
+    if d.index.tz is None:
+        d.index = d.index.tz_localize("UTC").tz_convert(IST)
+    else:
+        d.index = d.index.tz_convert(IST)
+    return d
+
+
+def fetch_market_data():
+    tickers = [f"{s}.NS" for s in UNIVERSE]
+    df_5m_all = yf.download(tickers, period="2d", interval="5m", group_by="ticker", progress=False, threads=True)
+    df_1d_all = yf.download(tickers, period="15d", interval="1d", group_by="ticker", progress=False, threads=True)
+    df_nifty = yf.download("^NSEI", period="2d", interval="5m", progress=False)
+    return df_5m_all, df_1d_all, fix_ist_index(df_nifty)
+
+
+def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
+    is_eod_now = now_dt.time() >= dt_time(15, 15)
+    now_tm_str = now_dt.strftime("%I:%M %p")
+
+    for sym, item in today_map.items():
+        ft = f"{sym}.NS"
+        try:
+            raw_5m = df_5m_all[ft].dropna(subset=["Close"])
+        except Exception:
+            continue
+        d5 = fix_ist_index(raw_5m)
+        d5_today = d5[d5.index.strftime("%Y-%m-%d") == today_str]
+        if d5_today.empty:
+            continue
+
+        cur_p = round(float(d5_today["Close"].iloc[-1]), 2)
+        item["Live_LTP"] = cur_p
+
+        if item["Outcome"] in ("TGT", "SL", "EOD", "EXP"):
+            continue
+
+        ent = float(item["Entry"])
+        sl = float(item["SL"])
+        tg = float(item["Target"])
+        is_b = (item["Side"] == "BUY")
+
+        # Filter 5m bars from alert lock time onwards
+        try:
+            lt_dt = pd.to_datetime(item["Lock_Time"], format="%I:%M %p")
+            lt_mins = lt_dt.hour * 60 + lt_dt.minute
+            bar_mins = d5_today.index.hour * 60 + d5_today.index.minute
+            d5_post = d5_today[bar_mins >= lt_mins]
+        except Exception:
+            d5_post = d5_today
+
+        if d5_post.empty:
+            d5_post = d5_today
+
+        # 1. Check pullback entry fill if waiting
+        if not item["_triggered"]:
+            if is_b:
+                fill_bars = d5_post[d5_post["Low"] <= ent]
+            else:
+                fill_bars = d5_post[d5_post["High"] >= ent]
+            if not fill_bars.empty:
+                item["_triggered"] = True
+                d5_post = d5_post[d5_post.index >= fill_bars.index[0]]
+
+        # 2. Check Target / SL hit in exact 5m candle order
+        if item["_triggered"]:
+            if is_b:
+                t_bars = d5_post[d5_post["High"] >= tg]
+                s_bars = d5_post[d5_post["Low"] <= sl]
+            else:
+                t_bars = d5_post[d5_post["Low"] <= tg]
+                s_bars = d5_post[d5_post["High"] >= sl]
+
+            tgt_ts = t_bars.index[0] if not t_bars.empty else None
+            sl_ts = s_bars.index[0] if not s_bars.empty else None
+
+            if tgt_ts is not None and (sl_ts is None or tgt_ts <= sl_ts):
+                hit_tm = tgt_ts.strftime("%I:%M %p")
+                item["Status"] = f"🎯 TGT HIT ({hit_tm})"
+                item["Outcome"] = "TGT"
+                pnl = ((tg - ent) / ent * 100.0) if is_b else ((ent - tg) / ent * 100.0)
+                item["PnL_Pct"] = round(pnl, 2)
+                send_telegram(f"🎯 <b>TARGET HIT: {sym}</b> ({item['Side']})\nEntry: ₹{ent} | TGT: ₹{tg}\nP&L: <b>{pnl:+.2f}%</b> at {hit_tm}")
+            elif sl_ts is not None:
+                hit_tm = sl_ts.strftime("%I:%M %p")
+                item["Status"] = f"🛑 SL HIT ({hit_tm})"
+                item["Outcome"] = "SL"
+                pnl = ((sl - ent) / ent * 100.0) if is_b else ((ent - sl) / ent * 100.0)
+                item["PnL_Pct"] = round(pnl, 2)
+                send_telegram(f"🛑 <b>SL HIT: {sym}</b> ({item['Side']})\nEntry: ₹{ent} | SL: ₹{sl}\nP&L: <b>{pnl:+.2f}%</b> at {hit_tm}")
+            elif is_eod_now:
+                item["Status"] = "🔒 EOD CLOSE (03:15 PM)"
+                item["Outcome"] = "EOD"
+                pnl = ((cur_p - ent) / ent * 100.0) if is_b else ((ent - cur_p) / ent * 100.0)
+                item["PnL_Pct"] = round(pnl, 2)
+            else:
+                item["Status"] = "🟢 ACTIVE" if is_b else "🔴 ACTIVE"
+                item["Outcome"] = "ACTIVE"
+                pnl = ((cur_p - ent) / ent * 100.0) if is_b else ((ent - cur_p) / ent * 100.0)
+                item["PnL_Pct"] = round(pnl, 2)
+        else:
+            if is_eod_now:
+                item["Status"] = "🚫 NO ENTRY"
+                item["Outcome"] = "EXP"
+                item["PnL_Pct"] = 0.0
+            else:
+                item["Status"] = "⏳ WAITING ENTRY"
+                item["Outcome"] = "WAIT"
+                item["PnL_Pct"] = 0.0
+
+
+def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now_dt):
+    now_t = now_dt.time()
+    # Entry scan active strictly between 09:20 AM and 01:45 PM IST; max 8 alerts/day
+    if not (dt_time(9, 20) <= now_t <= dt_time(13, 45)):
+        return
+    if len(today_map) >= 8:
+        return
+
+    # Nifty 50 intraday % change
+    nifty_c = 0.0
+    if not df_nifty.empty:
+        n_prev = df_nifty[df_nifty.index.strftime("%Y-%m-%d") < today_str]
+        n_tod = df_nifty[df_nifty.index.strftime("%Y-%m-%d") == today_str]
+        if not n_prev.empty and not n_tod.empty:
+            p_close = float(n_prev["Close"].iloc[-1])
+            c_close = float(n_tod["Close"].iloc[-1])
+            if p_close > 0:
+                nifty_c = (c_close - p_close) / p_close * 100.0
+
+    # Time fraction elapsed in trading session (375 mins total)
+    mins_elapsed = max(10, (now_dt.hour * 60 + now_dt.minute) - 555)
+    time_frac = min(1.0, mins_elapsed / 375.0)
+
+    metrics = []
+    above_vwap_cnt = 0
+    valid_cnt = 0
+
+    for sym in UNIVERSE:
+        ft = f"{sym}.NS"
+        try:
+            raw_5m = df_5m_all[ft].dropna(subset=["Close"])
+            raw_1d = df_1d_all[ft].dropna(subset=["Close"])
+        except Exception:
+            continue
+        if len(raw_1d) < 8:
+            continue
+
+        d5 = fix_ist_index(raw_5m)
+        d5_tod = d5[d5.index.strftime("%Y-%m-%d") == today_str]
+        if len(d5_tod) < 3:
+            continue
+
+        d1_prev = raw_1d[raw_1d.index.strftime("%Y-%m-%d") < today_str]
+        if len(d1_prev) < 7:
+            continue
+
+        prev_close = float(d1_prev["Close"].iloc[-1])
+        pdh = float(d1_prev["High"].iloc[-1])
+        pdl = float(d1_prev["Low"].iloc[-1])
+        avg_vol_10d = float(d1_prev["Volume"].tail(10).mean())
+
+        ranges_7d = (d1_prev["High"].tail(7) - d1_prev["Low"].tail(7)).values
+        is_nr7 = bool(ranges_7d[-1] <= np.min(ranges_7d))
+
+        ltp = float(d5_tod["Close"].iloc[-1])
+        day_open = float(d5_tod["Open"].iloc[0])
+        day_high = float(d5_tod["High"].max())
+        day_low = float(d5_tod["Low"].min())
+        cum_vol = float(d5_tod["Volume"].sum())
+
+        if prev_close <= 0 or avg_vol_10d <= 0 or ltp < 50:
+            continue
+
+        day_c = (ltp - prev_close) / prev_close * 100.0
+        vol_x = (cum_vol / time_frac) / avg_vol_10d
+
+        tp = (d5_tod["High"] + d5_tod["Low"] + d5_tod["Close"]) / 3.0
+        vwap = float((tp * d5_tod["Volume"]).sum() / max(1.0, cum_vol))
+        ema10 = float(d5_tod["Close"].ewm(span=10, adjust=False).mean().iloc[-1])
+
+        tr = pd.concat([
+            d5_tod["High"] - d5_tod["Low"],
+            (d5_tod["High"] - d5_tod["Close"].shift(1)).abs(),
+            (d5_tod["Low"] - d5_tod["Close"].shift(1)).abs()
+        ], axis=1).max(axis=1)
+        atr13 = float(tr.rolling(13, min_periods=2).mean().iloc[-1])
+
+        valid_cnt += 1
+        if ltp > vwap:
+            above_vwap_cnt += 1
+
+        metrics.append({
+            "sym": sym, "ltp": ltp, "prev_close": prev_close, "day_c": day_c,
+            "day_open": day_open, "day_high": day_high, "day_low": day_low,
+            "vwap": vwap, "ema10": ema10, "atr13": atr13, "vol_x": vol_x,
+            "pdh": pdh, "pdl": pdl, "is_nr7": is_nr7, "d5": d5_tod
+        })
+
+    if valid_cnt == 0:
+        return
+
+    breadth_pct = (above_vwap_cnt / valid_cnt) * 100.0
+    allow_buy = breadth_pct >= 60.0
+    allow_sell = breadth_pct <= 40.0
+    if not allow_buy and not allow_sell:
+        return
+
+    candidates = []
+    for m in metrics:
+        sym = m["sym"]
+        if sym in today_map:
+            continue
+
+        ltp = m["ltp"]
+        day_c = m["day_c"]
+        vol_x = m["vol_x"]
+        vwap = m["vwap"]
+        ema10 = m["ema10"]
+        d5 = m["d5"]
+
+        if vol_x < 1.8 or abs(day_c) < 1.0:
+            continue
+        if abs(day_c) < max(1.0, abs(nifty_c) * 1.25):
+            continue
+
+        is_b = (day_c > 0) and allow_buy and (ltp > vwap) and (ltp > ema10)
+        is_s = (day_c < 0) and allow_sell and (ltp < vwap) and (ltp < ema10)
+        if not is_b and not is_s:
+            continue
+
+        matched = []
+        last_bar = d5.iloc[-1]
+        prev_bar = d5.iloc[-2]
+        bar_rng = max(0.01, float(last_bar["High"] - last_bar["Low"]))
+        bar_vol_avg = float(d5["Volume"].tail(12).mean())
+
+        # 1. Order-Flow Sniper
+        if is_b and (last_bar["Close"] - last_bar["Low"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
+            matched.append("🎯 Sniper")
+        elif is_s and (last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
+            matched.append("🎯 Sniper")
+
+        # 2. 5m CVD Flip
+        if is_b and prev_bar["Close"] < prev_bar["Open"] and last_bar["Close"] > prev_bar["High"]:
+            matched.append("🔬 CVD-Flip BUY")
+        elif is_s and prev_bar["Close"] > prev_bar["Open"] and last_bar["Close"] < prev_bar["Low"]:
+            matched.append("🔬 CVD-Flip SELL")
+
+        # 3. VWAP Cross
+        if is_b and prev_bar["Close"] <= vwap and ltp > vwap:
+            matched.append("⚡ VWAP-Cross")
+        elif is_s and prev_bar["Close"] >= vwap and ltp < vwap:
+            matched.append("⚡ VWAP-Cross")
+
+        # 4. 1-Hr ORB (First 12 bars = 1 hour, before 10:45 AM)
+        if len(d5) > 12 and now_t <= dt_time(10, 45):
+            orb_h = float(d5["High"].iloc[:12].max())
+            orb_l = float(d5["Low"].iloc[:12].min())
+            if is_b and ltp > orb_h:
+                matched.append("🔥 1Hr-ORB")
+            elif is_s and ltp < orb_l:
+                matched.append("🔥 1Hr-ORB")
+
+        # 5. NR7 Breakout
+        if m["is_nr7"]:
+            if is_b and ltp > m["pdh"]:
+                matched.append("💎 NR7-BO")
+            elif is_s and ltp < m["pdl"]:
+                matched.append("💎 NR7-BO")
+
+        # 6. Gap & Go
+        gap_pct = (m["day_open"] - m["prev_close"]) / m["prev_close"] * 100.0
+        if is_b and gap_pct >= 0.8 and ltp >= m["day_open"]:
+            matched.append("🚀 Gap&Go")
+        elif is_s and gap_pct <= -0.8 and ltp <= m["day_open"]:
+            matched.append("🩸 Gap&Go")
+
+        # 7. PDH / PDL Breakout
+        if is_b and ltp > m["pdh"] and prev_bar["Close"] <= m["pdh"]:
+            matched.append("💥 PDH-BO")
+        elif is_s and ltp < m["pdl"] and prev_bar["Close"] >= m["pdl"]:
+            matched.append("💥 PDL-BO")
+
+        # 8. Dip-Bounce / Rally-Reject
+        if is_b and last_bar["Low"] <= ema10 * 1.002 and ltp > ema10:
+            matched.append("🪃 Dip-Bounce")
+        elif is_s and last_bar["High"] >= ema10 * 0.998 and ltp < ema10:
+            matched.append("🪃 Rally-Reject")
+
+        if len(matched) < 2:
+            continue
+
+        prob = min(99, int(84 + len(matched) * 3 + min(6, vol_x)))
+        if prob < 90:
+            continue
+
+        # Entry, SL (0.35% - 1.4% ATR/Swing) & 1:2.2 RR Target
+        has_bo = any(k in " ".join(matched) for k in ("1Hr-ORB", "NR7-BO", "PDH-BO", "PDL-BO", "Gap&Go"))
+        if has_bo:
+            entry_p = round(ltp, 2)
+            triggered = True
+        else:
+            pb_lvl = round(max(ema10, vwap), 2) if is_b else round(min(ema10, vwap), 2)
+            if (is_b and ltp <= pb_lvl * 1.002) or (is_s and ltp >= pb_lvl * 0.998):
+                entry_p = round(ltp, 2)
+                triggered = True
+            else:
+                entry_p = pb_lvl
+                triggered = False
+
+        atr_dist = max(m["atr13"] * 1.35, entry_p * 0.0035)
+        atr_dist = min(atr_dist, entry_p * 0.014)
+        if is_b:
+            swing_l = float(d5["Low"].tail(5).min())
+            sl_p = round(min(entry_p - atr_dist, swing_l * 0.999), 2)
+            sl_p = max(sl_p, round(entry_p * 0.986, 2))
+            risk = max(entry_p * 0.0035, entry_p - sl_p)
+            tg_p = round(entry_p + risk * 2.2, 2)
+        else:
+            swing_h = float(d5["High"].tail(5).max())
+            sl_p = round(max(entry_p + atr_dist, swing_h * 1.001), 2)
+            sl_p = min(sl_p, round(entry_p * 1.014, 2))
+            risk = max(entry_p * 0.0035, sl_p - entry_p)
+            tg_p = round(entry_p - risk * 2.2, 2)
+
+        score = prob * 10 + vol_x + abs(day_c)
+        candidates.append({
+            "score": score,
+            "Date": today_str,
+            "Symbol": sym,
+            "Side": "BUY" if is_b else "SELL",
+            "Lock_Time": now_dt.strftime("%I:%M %p"),
+            "Strategies": f"🎯 Sniper({prob}%) + " + " + ".join([s.split(" ", 1)[-1] for s in matched if "Sniper" not in s][:2]),
+            "Entry": entry_p,
+            "SL": sl_p,
+            "Target": tg_p,
+            "Live_LTP": round(ltp, 2),
+            "Status": ("🟢 ACTIVE" if is_b else "🔴 ACTIVE") if triggered else "⏳ WAITING ENTRY",
+            "Outcome": "ACTIVE" if triggered else "WAIT",
+            "PnL_Pct": 0.0,
+            "_triggered": triggered
+        })
+
+    # Max 2 new picks per 5m slot, up to 8 total per day
+    slots_left = max(0, 8 - len(today_map))
+    top_picks = sorted(candidates, key=lambda x: x["score"], reverse=True)[:min(2, slots_left)]
+
+    for pk in top_picks:
+        sym = pk["Symbol"]
+        today_map[sym] = pk
+        send_telegram(
+            f"🔔 <b>5m ALERT: {sym} ({pk['Side']})</b>\n"
+            f"⏰ Time: {pk['Lock_Time']} | {pk['Status']}\n"
+            f"💰 Entry: <b>₹{pk['Entry']}</b>\n"
+            f"🛑 SL: <b>₹{pk['SL']}</b> | 🎯 TGT: <b>₹{pk['Target']}</b>\n"
+            f"⚡ Setups: {pk['Strategies']}"
+        )
+
+
+def main():
+    now_dt = now_ist()
+    if now_dt.weekday() >= 5:
+        print("Weekend — skipping scan.")
+        return
+    if not (dt_time(9, 15) <= now_dt.time() <= dt_time(15, 25)):
+        print(f"Outside market hours ({now_dt.strftime('%H:%M IST')}) — skipping scan.")
+        return
+
+    today_str = now_dt.strftime("%Y-%m-%d")
+    ws = get_worksheet()
+    other_rows, today_map = load_sheet_records(ws, today_str)
+    df_5m_all, df_1d_all, df_nifty = fetch_market_data()
+
+    if today_map:
+        evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt)
+
+    scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now_dt)
+    save_sheet_records(ws, other_rows, today_map)
+    print(f"[{now_dt.strftime('%H:%M:%S IST')}] Synced {len(today_map)} alerts for {today_str}.")
+
+
+if __name__ == "__main__":
+    main()
