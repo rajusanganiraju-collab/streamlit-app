@@ -125,8 +125,21 @@ def load_sheet_records(ws, today_str):
 
 
 def save_sheet_records(ws, other_rows, today_map):
-    all_rows = [HEADERS] + other_rows
+    # Re-read latest sheet state right before writing so Streamlit tab updates are never overwritten
+    today_str = now_ist().strftime("%Y-%m-%d")
+    latest_other, latest_today = load_sheet_records(ws, today_str)
+
+    merged_today = dict(latest_today)
     for sym_s, item in today_map.items():
+        if sym_s in merged_today:
+            # Keep already finalized TGT/SL/EOD outcomes intact; otherwise update live status
+            if merged_today[sym_s].get("Outcome") not in ("TGT", "SL", "EOD", "EXP"):
+                merged_today[sym_s] = item
+        else:
+            merged_today[sym_s] = item
+
+    all_rows = [HEADERS] + latest_other
+    for sym_s, item in merged_today.items():
         all_rows.append([
             item["Date"],
             item["Symbol"],
@@ -141,7 +154,6 @@ def save_sheet_records(ws, other_rows, today_map):
             item["Outcome"],
             round(float(item["PnL_Pct"]), 2)
         ])
-    ws.clear()
     ws.update("A1", all_rows, value_input_option="USER_ENTERED")
 
 
