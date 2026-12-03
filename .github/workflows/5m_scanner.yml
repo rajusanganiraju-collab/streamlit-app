@@ -1,0 +1,32 @@
+name: 5m Intraday Scanner Bot
+
+on:
+  schedule:
+    # Runs every 5 mins Mon-Fri from 09:00 AM to 03:25 PM IST (03:30 to 09:55 UTC)
+    - cron: '*/5 3-9 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  run-scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install --quiet yfinance pandas numpy gspread google-auth requests
+
+      - name: Run 5m Scanner & Sync Google Sheets
+        env:
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GSHEET_NAME: "Trading_DB"
+        run: python scanner_bot.py
