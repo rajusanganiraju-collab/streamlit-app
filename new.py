@@ -7544,7 +7544,7 @@ def load_5m_alerts_history():
 
 
 def _sync_today_alerts_to_sheet(today_date, saved_locks, force=False):
-    """Saves/updates today's locked 5m alerts into Google Sheet (Trading_DB -> 5m_Alerts_History) only when changed."""
+    """Safely merges today's locked 5m alerts with live Google Sheet rows so scanner_bot.py updates are never overwritten."""
     if not saved_locks:
         return
     try:
@@ -7568,17 +7568,32 @@ def _sync_today_alerts_to_sheet(today_date, saved_locks, force=False):
             return
 
         cols = ["Date", "Lock_Time", "Symbol", "Side", "Strategies", "Entry", "SL", "Target", "Live_LTP", "Status", "Outcome", "PnL_Pct"]
-        df_old = load_5m_alerts_history()
-        if not df_old.empty:
-            df_old = df_old[df_old['Date'].astype(str) != str(today_date)].copy()
+        vals = ws.get_all_values()
+        other_rows = []
+        sheet_today_map = {}
 
-        today_rows = []
-        sorted_items = sorted(saved_locks.values(), key=lambda x: float(x.get('lock_ts', 0)))
-        for item in sorted_items:
-            today_rows.append({
-                "Date": str(today_date),
+        if vals and len(vals) > 1:
+            hdr = vals[0]
+            for r in vals[1:]:
+                if not r or not r[0]:
+                    continue
+                rd = {hdr[i]: (r[i] if i < len(r) else "") for i in range(len(hdr))}
+                dt_s = str(rd.get("Date", "")).strip()[:10]
+                sym_s = str(rd.get("Symbol", "")).strip().upper()
+                if not dt_s or not sym_s:
+                    continue
+                if dt_s == str(today_date)[:10]:
+                    sheet_today_map[sym_s] = {c: rd.get(c, "") for c in cols}
+                else:
+                    other_rows.append([rd.get(c, "") for c in cols])
+
+        merged_today = dict(sheet_today_map)
+        for sym_k, item in saved_locks.items():
+            sym_u = str(sym_k).upper().strip()
+            row_obj = {
+                "Date": str(today_date)[:10],
                 "Lock_Time": str(item.get('lock_time', '-')),
-                "Symbol": str(item.get('sym', '')),
+                "Symbol": sym_u,
                 "Side": str(item.get('side', 'BUY')),
                 "Strategies": str(item.get('strats', '')),
                 "Entry": round(float(item.get('opt_entry', item.get('ltp', 0.0))), 2),
@@ -7588,11 +7603,17 @@ def _sync_today_alerts_to_sheet(today_date, saved_locks, force=False):
                 "Status": str(item.get('status', 'ACTIVE')),
                 "Outcome": str(item.get('outcome_code', 'ACTIVE')),
                 "PnL_Pct": round(float(item.get('pnl_pct', 0.0)), 2),
-            })
+            }
+            if sym_u in merged_today:
+                old_oc = str(merged_today[sym_u].get("Outcome", ""))
+                old_st = str(merged_today[sym_u].get("Status", ""))
+                if old_oc not in ("TGT", "SL", "EOD", "EXP") and ("TGT HIT" not in old_st) and ("SL HIT" not in old_st):
+                    merged_today[sym_u] = row_obj
+            else:
+                merged_today[sym_u] = row_obj
 
-        df_new = pd.concat([df_old, pd.DataFrame(today_rows, columns=cols)], ignore_index=True).fillna("")
-        ws.clear()
-        ws.update([cols] + df_new[cols].values.tolist())
+        final_rows = [cols] + other_rows + [[merged_today[s].get(c, "") for c in cols] for s in merged_today]
+        ws.update("A1", final_rows, value_input_option="USER_ENTERED")
         load_5m_alerts_history.clear()
         _SS['alerts_sheet_sig'] = sig
     except Exception:
@@ -7807,7 +7828,7 @@ def _refresh_locked_alerts_live(df_universe):
 
 
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
-    """Strict Live A+ Scanner: Runs ONLY during live market (9:20 AM – 1:45 PM). No fake alerts after 3:30 PM!"""
+    """Strict Live A+ Scanner: Runs ONLY during live market (9:20 AM – 1:45 PM) with 3 Precision Filters."""
     if df_universe is None or df_universe.empty:
         return []
 
@@ -7815,7 +7836,6 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
     now_t = now_dt.time()
     mkt_open_now = is_market_open()
 
-    # After 3:30 PM, before 9:15 AM, or Weekends -> DO NOT generate fake alerts or wipe today's real alerts
     if not mkt_open_now:
         return []
 
@@ -7827,18 +7847,15 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         _SS['popup_lock_date'] = today_str
         _SS['fresh_5m_picks'] = []
 
-    # Hard daily cap: Max 8 A+ intraday alerts per day
     MAX_DAILY_ALERTS = 8
     if len(saved_locks) >= MAX_DAILY_ALERTS:
         return []
 
-    # Live market time guard: 9:20 AM mundu & 1:45 PM taruvata kotha intraday entries aagipotayi
     if now_t < dt_time(9, 20) or now_t > dt_time(13, 45):
         return []
 
     df_u_all = df_universe.drop_duplicates(subset=['Fetch_T']).copy()
 
-    # Nifty intraday % move for true Alpha check
     nifty_day_c = 0.0
     _ndf = processed_charts.get("^NSEI", pd.DataFrame())
     if _ndf is not None and not _ndf.empty and len(_ndf) >= 2:
@@ -7847,7 +7864,6 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if not _ntd.empty and float(_ntd['Open'].iloc[0]) > 0:
             nifty_day_c = ((float(_ntd['Close'].iloc[-1]) - float(_ntd['Open'].iloc[0])) / float(_ntd['Open'].iloc[0])) * 100.0
 
-    # Market breadth alignment on FULL universe
     _univ_set = set(NIFTY_50).union(set(FNO_STOCKS))
     _df_m_chk = df_u_all[df_u_all['T'].isin(_univ_set)]
     allow_buy, allow_sell = True, True
@@ -7877,7 +7893,6 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
     is_morning_session = (now_t <= dt_time(10, 45))
     is_lunch_chop = (dt_time(11, 30) <= now_t <= dt_time(13, 15))
 
-    # Evaluate ALL stocks (including already-locked ones) so weak #3/#4 stocks NEVER sneak into Top-2
     all_ranked = []
     for _, row in df_u.iterrows():
         ft = row['Fetch_T']
@@ -7894,6 +7909,29 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if not (is_b or is_s):
             continue
 
+        df_5m = processed_charts.get(ft, pd.DataFrame())
+        td_5m = pd.DataFrame()
+        if df_5m is not None and not df_5m.empty and len(df_5m) >= 4:
+            _sess = (df_5m.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
+            td_5m = df_5m[_sess == _sess.iloc[-1]]
+
+        # FILTER 1: Active current 5m volume (>= 1.2x 12-bar avg) + 10-EMA steep slope (kills sideways EOD trades)
+        if td_5m.empty or len(td_5m) < 4:
+            continue
+        if 'Volume' in td_5m.columns:
+            _v_avg12 = float(td_5m['Volume'].tail(12).mean())
+            _v_last = float(td_5m['Volume'].iloc[-1])
+            if _v_avg12 <= 0 or _v_last < (_v_avg12 * 1.2):
+                continue
+        _ema_s = td_5m['EMA_10'] if 'EMA_10' in td_5m.columns else td_5m['Close'].ewm(span=10, adjust=False).mean()
+        _e_now = float(_ema_s.iloc[-1])
+        _e_prev3 = float(_ema_s.iloc[-4])
+        _e_slope_pct = ((_e_now - _e_prev3) / _e_prev3 * 100.0) if _e_prev3 > 0 else 0.0
+        if is_b and _e_slope_pct < 0.08:
+            continue
+        if is_s and _e_slope_pct > -0.08:
+            continue
+
         side = "BUY" if is_b else "SELL"
         matched_strats = []
         bonus_prob = 0
@@ -7906,31 +7944,26 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 matched_strats.append(f"🎯Sniper({sn['score']}%)")
                 bonus_prob += 8
 
-        df_5m = processed_charts.get(ft, pd.DataFrame())
-        td_5m = pd.DataFrame()
-        if df_5m is not None and not df_5m.empty and len(df_5m) >= 4:
-            _sess = (df_5m.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
-            td_5m = df_5m[_sess == _sess.iloc[-1]]
-            b_flips, s_flips = _detect_5m_cvd_flips(td_5m)
-            if is_b and b_flips and (len(td_5m) - b_flips[-1]) <= 3:
-                matched_strats.append("🔬CVD-Flip BUY")
-                bonus_prob += 7
-                has_pullback = True
-            elif is_s and s_flips and (len(td_5m) - s_flips[-1]) <= 3:
-                matched_strats.append("🔬CVD-Flip SELL")
-                bonus_prob += 7
-                has_pullback = True
+        b_flips, s_flips = _detect_5m_cvd_flips(td_5m)
+        if is_b and b_flips and (len(td_5m) - b_flips[-1]) <= 3:
+            matched_strats.append("🔬CVD-Flip BUY")
+            bonus_prob += 7
+            has_pullback = True
+        elif is_s and s_flips and (len(td_5m) - s_flips[-1]) <= 3:
+            matched_strats.append("🔬CVD-Flip SELL")
+            bonus_prob += 7
+            has_pullback = True
 
-            rec6 = td_5m.tail(6)
-            if len(rec6) >= 3 and 'VWAP' in rec6.columns:
-                if is_b and (rec6['Low'].iloc[:-1] <= rec6['VWAP'].iloc[:-1]).any():
-                    matched_strats.append("⚡VWAP-Cross")
-                    bonus_prob += 5
-                    has_pullback = True
-                elif is_s and (rec6['High'].iloc[:-1] >= rec6['VWAP'].iloc[:-1]).any():
-                    matched_strats.append("⚡VWAP-Cross")
-                    bonus_prob += 5
-                    has_pullback = True
+        rec6 = td_5m.tail(6)
+        if len(rec6) >= 3 and 'VWAP' in rec6.columns:
+            if is_b and (rec6['Low'].iloc[:-1] <= rec6['VWAP'].iloc[:-1]).any():
+                matched_strats.append("⚡VWAP-Cross")
+                bonus_prob += 5
+                has_pullback = True
+            elif is_s and (rec6['High'].iloc[:-1] >= rec6['VWAP'].iloc[:-1]).any():
+                matched_strats.append("⚡VWAP-Cross")
+                bonus_prob += 5
+                has_pullback = True
 
         if is_morning_session and abs(day_c) >= 1.2:
             if is_b and ltp > op and (op - lo) <= (ltp * 0.006):
@@ -7950,25 +7983,27 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                     bonus_prob += 5
                     has_breakout = True
 
+        # FILTER 2: Gap&Go BUY removed; SELL-side Gap&Go only
         if is_morning_session and abs(day_c) >= 1.2:
-            if is_b and (op - lo) <= (ltp * 0.003):
-                matched_strats.append("🚀Gap&Go")
-                bonus_prob += 7
-                has_breakout = True
-            elif is_s and (hi - op) <= (ltp * 0.003):
+            if is_s and (hi - op) <= (ltp * 0.003):
                 matched_strats.append("🩸Gap&Go")
                 bonus_prob += 7
                 has_breakout = True
 
+        # FILTER 2: Extra VWAP rejection & strong bearish close check for PDL-BO
         if not is_lunch_chop:
             if is_b and ltp > prev_h:
                 matched_strats.append("💥PDH-BO")
                 bonus_prob += 6
                 has_breakout = True
             elif is_s and ltp < prev_l:
-                matched_strats.append("🩸PDL-BO")
-                bonus_prob += 6
-                has_breakout = True
+                _lb = td_5m.iloc[-1]
+                _lb_rng = max(0.01, float(_lb['High'] - _lb['Low']))
+                _bear_close_ok = ((float(_lb['High']) - float(_lb['Close'])) / _lb_rng) >= 0.60
+                if (ltp <= vwap * 0.997) and (float(_lb['High']) <= vwap * 1.001) and _bear_close_ok:
+                    matched_strats.append("🩸PDL-BO")
+                    bonus_prob += 6
+                    has_breakout = True
 
         if is_b:
             day_pb = ((hi - ltp) / max(hi, 1.0)) * 100.0
@@ -7983,7 +8018,13 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 5
                 has_pullback = True
 
-        if len(matched_strats) < 2:
+        # FILTER 3: 09:20–09:30 AM opening noise guard (Sniper + VWAP-Cross + 3-strategy confluence required)
+        if now_t < dt_time(9, 30):
+            _has_sniper = any("Sniper" in s for s in matched_strats)
+            _has_vwap = any("VWAP-Cross" in s for s in matched_strats)
+            if len(matched_strats) < 3 or not (_has_sniper and _has_vwap):
+                continue
+        elif len(matched_strats) < 2:
             continue
 
         pwr_score = 16.0 + (abs(day_c) * 3.0) + (min(vol_x, 5.0) * 2.4)
@@ -8001,19 +8042,13 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             })
             continue
 
-        if not td_5m.empty and len(td_5m) >= 3:
-            atr_5m = float(td_5m['ATR_13'].iloc[-1]) if ('ATR_13' in td_5m.columns and pd.notna(td_5m['ATR_13'].iloc[-1])) else float((td_5m['High'] - td_5m['Low']).tail(10).mean())
-            atr_5m = max(atr_5m, ltp * 0.0025)
-            recent_bars = td_5m.iloc[-6:-1] if len(td_5m) >= 6 else td_5m.iloc[:-1]
-            prev_swing_low = float(recent_bars['Low'].min()) if not recent_bars.empty else float(td_5m['Low'].iloc[-1])
-            prev_swing_high = float(recent_bars['High'].max()) if not recent_bars.empty else float(td_5m['High'].iloc[-1])
-            imp_bars = td_5m.tail(12)
-            imp_hi, imp_lo = float(imp_bars['High'].max()), float(imp_bars['Low'].min())
-        else:
-            atr_5m = max(float(row.get('ATR', ltp * 0.015)) * 0.28, ltp * 0.004)
-            prev_swing_low = ltp - (1.2 * atr_5m)
-            prev_swing_high = ltp + (1.2 * atr_5m)
-            imp_hi, imp_lo = hi, lo
+        atr_5m = float(td_5m['ATR_13'].iloc[-1]) if ('ATR_13' in td_5m.columns and pd.notna(td_5m['ATR_13'].iloc[-1])) else float((td_5m['High'] - td_5m['Low']).tail(10).mean())
+        atr_5m = max(atr_5m, ltp * 0.0025)
+        recent_bars = td_5m.iloc[-6:-1] if len(td_5m) >= 6 else td_5m.iloc[:-1]
+        prev_swing_low = float(recent_bars['Low'].min()) if not recent_bars.empty else float(td_5m['Low'].iloc[-1])
+        prev_swing_high = float(recent_bars['High'].max()) if not recent_bars.empty else float(td_5m['High'].iloc[-1])
+        imp_bars = td_5m.tail(12)
+        imp_hi, imp_lo = float(imp_bars['High'].max()), float(imp_bars['Low'].min())
 
         use_direct_entry = has_breakout and (not has_pullback)
         lock_tm_str = now_dt.strftime('%I:%M %p')
