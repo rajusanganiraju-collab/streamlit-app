@@ -7271,12 +7271,9 @@ st.markdown("""
         z-index: 105 !important;
         background: transparent !important;
     }
-    /* ⌖ Price/Time Icon: White box completely removed, matches Fullscreen (⛶) hover look */
+    /* ⌖ Price/Time Icon: Top-Right Fullscreen (⛶) pakkane untundi — Pin checkbox meedaki raadu */
     .js-plotly-plot g.updatemenu-button {
         opacity: 0 !important;
-        transform: scale(0.84) !important;
-        transform-box: fill-box !important;
-        transform-origin: top right !important;
         transition: opacity 0.15s ease !important;
         cursor: pointer !important;
     }
