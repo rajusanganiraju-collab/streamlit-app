@@ -7255,7 +7255,7 @@ st.markdown("""
         cursor: pointer !important;
         background: transparent !important;
     }
-    /* ⛶ Fullscreen Icon matrame exact Top-Right Corner lo clean ga kanipinchela */
+    /* ⛶ Fullscreen Icon default ga hide ayyi, mouse hover lo matrame Top-Right Corner lo kanipinchela */
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"],
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) button[title="View fullscreen"] {
         position: absolute !important;
@@ -7268,8 +7268,8 @@ st.markdown("""
         border: none !important;
         box-shadow: none !important;
         padding: 0px !important;
-        visibility: visible !important;
-        opacity: 0.65 !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
         transition: opacity 0.15s ease !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"] > div {
@@ -7277,9 +7277,12 @@ st.markdown("""
         border: none !important;
         box-shadow: none !important;
     }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover div[data-testid="stElementToolbar"],
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover button[title="View fullscreen"],
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementContainer"]:hover div[data-testid="stElementToolbar"],
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) button[title="View fullscreen"]:hover {
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stFullScreenFrame"]:fullscreen div[data-testid="stElementToolbar"] {
         opacity: 1 !important;
+        pointer-events: auto !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar-container,
     div[data-testid="stFullScreenFrame"] .js-plotly-plot .plotly .modebar-container {
@@ -7299,7 +7302,8 @@ st.markdown("""
         left: auto !important;
         z-index: 120 !important;
         background: transparent !important;
-        opacity: 0.65 !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
         transition: opacity 0.15s ease !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar-group,
@@ -7307,11 +7311,13 @@ st.markdown("""
         background: transparent !important;
         padding: 0px !important;
     }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover .js-plotly-plot .plotly .modebar,
     div[data-testid="stElementContainer"]:hover .js-plotly-plot .plotly .modebar,
     div[data-testid="stFullScreenFrame"]:hover .js-plotly-plot .plotly .modebar,
     .js-plotly-plot:hover .plotly .modebar,
     div[data-testid="stFullScreenFrame"]:fullscreen .js-plotly-plot .plotly .modebar {
         opacity: 1 !important;
+        pointer-events: auto !important;
     }
     /* 🔥 News Mode Mini-Chart Full Screen Style */
     .mc-inline-card:fullscreen {
@@ -10171,7 +10177,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 width="stretch",
                 key=f"plot_{fetch_sym}_{key_suffix}_{timeframe}_{show_vol}_{show_crosshair}",
                 config={
-                    "displayModeBar": True,
+                    "displayModeBar": "hover",
                     "displaylogo": False,
                     "modeBarButtonsToRemove": [
                         "toImage",
@@ -10180,7 +10186,6 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         "hoverClosestCartesian", "hoverCompareCartesian", "toggleSpikelines"
                     ],
                 },
-            )
 
     except Exception as e:
         st.markdown(f"<div style='height:150px; display:flex; align-items:center; justify-content:center; color:#888;'>Chart error: {e}</div>", unsafe_allow_html=True)
