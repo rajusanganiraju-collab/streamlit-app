@@ -14,7 +14,7 @@ IST = ZoneInfo("Asia/Kolkata")
 GSHEET_NAME = os.environ.get("GSHEET_NAME", "Trading_DB")
 WORKSHEET_NAME = "5m_Alerts_History"
 HEADERS = [
-    "Date", "Symbol", "Side", "Lock_Time", "Strategies",
+    "Date", "Lock_Time", "Symbol", "Side", "Strategies",
     "Entry", "SL", "Target", "Live_LTP", "Status", "Outcome", "PnL_Pct"
 ]
 
@@ -53,14 +53,16 @@ def send_telegram(msg_text):
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
+        print("[Telegram] Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
         return
     try:
         url = f"https://api.telegram.org/bot{token}/sendMessage"
-        requests.post(
+        resp = requests.post(
             url,
             json={"chat_id": chat_id, "text": msg_text, "parse_mode": "HTML"},
-            timeout=8
+            timeout=10
         )
+        print(f"[Telegram] Status: {resp.status_code}")
     except Exception as e:
         print(f"[Telegram Warning] {e}")
 
@@ -106,9 +108,9 @@ def load_sheet_records(ws, today_str):
             triggered = ("WAITING" not in st_txt) and ("NO ENTRY" not in st_txt) and (oc_txt not in ("WAIT", "EXP"))
             today_map[sym_s] = {
                 "Date": dt_s,
+                "Lock_Time": str(row_dict.get("Lock_Time", "09:20 AM")),
                 "Symbol": sym_s,
                 "Side": str(row_dict.get("Side", "BUY")).upper(),
-                "Lock_Time": str(row_dict.get("Lock_Time", "09:20 AM")),
                 "Strategies": str(row_dict.get("Strategies", "")),
                 "Entry": float(row_dict.get("Entry", 0) or 0),
                 "SL": float(row_dict.get("SL", 0) or 0),
@@ -140,9 +142,9 @@ def save_sheet_records(ws, other_rows, today_map):
     for sym_s, item in merged_today.items():
         all_rows.append([
             item["Date"],
+            item["Lock_Time"],
             item["Symbol"],
             item["Side"],
-            item["Lock_Time"],
             item["Strategies"],
             round(float(item["Entry"]), 2),
             round(float(item["SL"]), 2),
@@ -152,7 +154,10 @@ def save_sheet_records(ws, other_rows, today_map):
             item["Outcome"],
             round(float(item["PnL_Pct"]), 2)
         ])
-    ws.update("A1", all_rows, value_input_option="USER_ENTERED")
+    try:
+        ws.update(range_name="A1", values=all_rows, value_input_option="USER_ENTERED")
+    except TypeError:
+        ws.update("A1", all_rows, value_input_option="USER_ENTERED")
 
 
 def fix_ist_index(df):
@@ -211,7 +216,6 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
         if d5_post.empty:
             d5_post = d5_today
 
-        # 50% + 50% Split Fib Entries (E1 @ 38.2%, E2 @ 50.0%)
         m_split = re.search(r"E1:([0-9.]+)\s+E2:([0-9.]+)", strats_txt)
         if m_split:
             e1_p = float(m_split.group(1))
@@ -283,7 +287,6 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
 
 
 def detect_10ema_onesided_trend(d5_tod, is_b, ltp, vwap, ema10, ema10_slope_pct):
-    """Rolling last-10-bar window (min 3 bars so 9:30 AM & mid-day one-sided trends both trigger)."""
     if len(d5_tod) < 3 or vwap <= 0 or ema10 <= 0:
         return False
 
@@ -311,7 +314,6 @@ def detect_10ema_onesided_trend(d5_tod, is_b, ltp, vwap, ema10, ema10_slope_pct)
 
 
 def detect_abc_fib_atr_wave(d5_tod, is_b, atr_5m, atr_1d, vwap, ema10):
-    """Detects 9:15 AM A -> B impulse move (>= 2.5x 5m ATR) & healthy C retracement near 38.2%/50% Fib, VWAP, or 10-EMA."""
     n = len(d5_tod)
     if n < 5 or atr_5m <= 0:
         return None
@@ -513,6 +515,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         return
 
     breadth_pct = (above_vwap_cnt / valid_cnt) * 100.0
+    print(f"[Scan] Valid: {valid_cnt} | Breadth: {breadth_pct:.1f}% | Nifty: {nifty_c:+.2f}%")
     allow_buy = breadth_pct >= 60.0
     allow_sell = breadth_pct <= 40.0
     if not allow_buy and not allow_sell:
@@ -555,35 +558,29 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
         matched = []
 
-        # Engine 1: One-Sided 10-EMA Hug Trend (Rolling 10-bar window)
         is_10ema_trend = detect_10ema_onesided_trend(d5, is_b, ltp, vwap, ema10, m["ema10_slope_pct"])
         if is_10ema_trend:
             matched.append("🌊 10EMA-Trend")
 
-        # Engine 3: A -> B -> C Fibonacci Retracement + ATR Volatility Wave
         fib_wave = detect_abc_fib_atr_wave(d5, is_b, m["atr13"], m["atr_1d"], vwap, ema10)
         if fib_wave is not None:
             matched.append(f"📐 Fib-ABC({fib_wave['atr_mult']}xATR)")
 
-        # Order-Flow Sniper
         if is_b and (last_bar["Close"] - last_bar["Low"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
             matched.append("🎯 Sniper")
         elif is_s and (last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
             matched.append("🎯 Sniper")
 
-        # 5m CVD Flip
         if is_b and prev_bar["Close"] < prev_bar["Open"] and last_bar["Close"] > prev_bar["High"]:
             matched.append("🔬 CVD-Flip BUY")
         elif is_s and prev_bar["Close"] > prev_bar["Open"] and last_bar["Close"] < prev_bar["Low"]:
             matched.append("🔬 CVD-Flip SELL")
 
-        # VWAP Cross
         if is_b and prev_bar["Close"] <= vwap and ltp > vwap:
             matched.append("⚡ VWAP-Cross")
         elif is_s and prev_bar["Close"] >= vwap and ltp < vwap:
             matched.append("⚡ VWAP-Cross")
 
-        # 1-Hr ORB
         if len(d5) > 12 and now_t <= dt_time(10, 45):
             orb_h = float(d5["High"].iloc[:12].max())
             orb_l = float(d5["Low"].iloc[:12].min())
@@ -592,19 +589,16 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             elif is_s and ltp < orb_l:
                 matched.append("🔥 1Hr-ORB")
 
-        # NR7 Breakout
         if m["is_nr7"]:
             if is_b and ltp > m["pdh"]:
                 matched.append("💎 NR7-BO")
             elif is_s and ltp < m["pdl"]:
                 matched.append("💎 NR7-BO")
 
-        # Gap & Go (SELL-side only)
         gap_pct = (m["day_open"] - m["prev_close"]) / m["prev_close"] * 100.0
         if is_s and gap_pct <= -0.8 and ltp <= m["day_open"]:
             matched.append("🩸 Gap&Go")
 
-        # PDH / PDL Breakout
         if is_b and ltp > m["pdh"] and prev_bar["Close"] <= m["pdh"]:
             matched.append("💥 PDH-BO")
         elif (
@@ -617,7 +611,6 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         ):
             matched.append("💥 PDL-BO")
 
-        # Dip-Bounce / Rally-Reject
         if is_b and last_bar["Low"] <= ema10 * 1.002 and ltp > ema10:
             matched.append("🪃 Dip-Bounce")
         elif is_s and last_bar["High"] >= ema10 * 0.998 and ltp < ema10:
@@ -694,13 +687,13 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             lead_tag = "🌊 10EMA-Trend" if is_10ema_trend else "🎯 Sniper"
             strat_summary = f"{lead_tag}({prob}%) + " + " + ".join([s.split(" ", 1)[-1] for s in matched if "10EMA-Trend" not in s and "Sniper" not in s][:2])
 
-        score = prob * 10 + vol_x + abs(day_c)
+        score = prob * 10 + strat_pts * 2 + vol_x + abs(day_c)
         candidates.append({
             "score": score,
             "Date": today_str,
+            "Lock_Time": now_dt.strftime("%I:%M %p"),
             "Symbol": sym,
             "Side": "BUY" if is_b else "SELL",
-            "Lock_Time": now_dt.strftime("%I:%M %p"),
             "Strategies": strat_summary,
             "Entry": entry_p,
             "SL": sl_p,
@@ -715,6 +708,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
     slots_left = max(0, 8 - len(today_map))
     top_picks = sorted(candidates, key=lambda x: x["score"], reverse=True)[:min(2, slots_left)]
+    print(f"[Scan] Qualified: {len(candidates)} | Locked Now: {len(top_picks)}")
 
     for pk in top_picks:
         sym = pk["Symbol"]
