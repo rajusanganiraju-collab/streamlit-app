@@ -12670,7 +12670,7 @@ def render_live_ui():
     elif watchlist_mode in ["High Score Stocks 🔥", "Terminal Tables 🗃️"]:
         df_filtered = df_stocks[df_stocks['S'] >= 10].copy()
     elif "AI Predictions" in watchlist_mode:
-    _now_ai_dt = now_ist()
+        _now_ai_dt = now_ist()
         _now_ai_t = _now_ai_dt.time()
         _today_ai_str = _now_ai_dt.strftime('%Y-%m-%d')
         _is_ai_fno = (watchlist_mode == "🤖 AI Predictions (F&O)")
