@@ -8041,26 +8041,20 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
         ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} ({sig_tm_lbl}) {st_tag}"
 
-        # 🔥 Vertical line badulu exact trigger candle kinda (BUY) leda paina (SELL) Fire symbol
+        # Exact trigger candle daggara dim light-color vertical line (candles venuka subtle ga kanipistundi)
         _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
         if len(_pos_arr) > 0:
             sig_x = int(_pos_arr[0])
             if 0 <= sig_x < len(df_chart):
-                if lz["is_b"]:
-                    fig.add_annotation(
-                        x=sig_x, y=float(df_chart["Low"].iloc[sig_x]),
-                        text="🔥", showarrow=False,
-                        xanchor="center", yanchor="top", yshift=-9,
-                        font=dict(size=12), **rc_kw
-                    )
-                else:
-                    fig.add_annotation(
-                        x=sig_x, y=float(df_chart["High"].iloc[sig_x]),
-                        text="🔥", showarrow=False,
-                        xanchor="center", yanchor="bottom", yshift=9,
-                        font=dict(size=12), **rc_kw
-                    )
-
+                fig.add_vline(
+                    x=sig_x,
+                    line_dash="dot",
+                    line_color="#cbd5e1",
+                    line_width=1.0,
+                    opacity=0.28,
+                    layer="below",
+                    **rc_kw
+                )
         # BUY/SELL, SL & TGT mooditiki oke laaga small dotted lines (Green/Red background removed)
         fig.add_hline(
             y=lz["entry"], line_dash="dot", line_color=ent_col, line_width=1.1,
