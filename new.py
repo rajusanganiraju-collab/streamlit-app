@@ -7301,6 +7301,13 @@ st.markdown("""
         fill: #ffffff !important;
     }
     /* 🔥 Full Screen (⛶) nokkinappudu MATRAME Mini-Chart peddaga (88vh) kanipinchela */
+    /* ⛶ Fullscreen mode lo exit icon ni top-right corner ki pin cheyadam (⌖ tho overlap avvakunda) */
+    div[data-testid="stFullScreenFrame"]:fullscreen div[data-testid="stElementToolbar"] {
+        position: fixed !important;
+        top: 8px !important;
+        right: 8px !important;
+        z-index: 105 !important;
+    }
     div[data-testid="stFullScreenFrame"]:fullscreen div[data-testid="stPlotlyChart"],
     div[data-testid="stFullScreenFrame"]:fullscreen .js-plotly-plot,
     div[data-testid="stFullScreenFrame"]:fullscreen .plot-container,
@@ -10171,7 +10178,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "xaxis.showspikes": True,
                 "updatemenus[0].bgcolor": "rgba(0, 191, 255, 0.22)",
                 "updatemenus[0].font.color": "#00BFFF",
-                "updatemenus[0].pad.r": 0,
+                "updatemenus[0].pad.r": 6,
             }
             _pt_off = {
                 "hovermode": False,
@@ -10183,7 +10190,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "xaxis.showspikes": False,
                 "updatemenus[0].bgcolor": "rgba(0, 0, 0, 0)",
                 "updatemenus[0].font.color": "#94a3b8",
-                "updatemenus[0].pad.r": 22,
+                "updatemenus[0].pad.r": 36,
             }
             if show_vol:
                 _pt_on["xaxis2.showticklabels"] = True
@@ -10203,7 +10210,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     showactive=False,
                     x=1.0, xanchor="right",
                     y=1.0, yanchor="top",
-                    pad=dict(r=0 if show_crosshair else 22, t=0, b=0, l=0),
+                    pad=dict(r=6 if show_crosshair else 36, t=2, b=0, l=0),
                     bgcolor="rgba(0, 191, 255, 0.22)" if show_crosshair else "rgba(0, 0, 0, 0)",
                     borderwidth=0,
                     font=dict(
