@@ -7266,6 +7266,26 @@ st.markdown("""
         padding: 0px !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar {
+    /* ⌖ Mini-Chart Round PT Button & Fullscreen Icon Side-by-Side */
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button {
+        transform: scale(0.76) !important;
+        transform-box: fill-box !important;
+        transform-origin: top right !important;
+        cursor: pointer !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button rect.updatemenu-item-rect,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button rect.updatemenu-item-rect {
+        rx: 12px !important;
+        ry: 12px !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"] {
+        opacity: 0.72 !important;
+        transition: opacity 0.15s ease !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"]:hover {
+        opacity: 1 !important;
+    }
         top: 2px !important;
         right: 30px !important;
         z-index: 105 !important;
@@ -10138,7 +10158,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 fixedrange=True, range=_y_rng_final, **rc
             )
 
-            # ⌖ PNG Camera icon place lo X-Axis Time & Y-Axis Price ON/OFF button
+            # ⌖ Compact Round PT Button right beside Fullscreen (⛶) icon
             _pt_on = {
                 "hovermode": "closest",
                 "margin.r": 42,
@@ -10146,6 +10166,10 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "yaxis.showticklabels": True,
                 "yaxis.showspikes": True,
                 "xaxis.showspikes": True,
+                "updatemenus[0].bgcolor": "#00BFFF",
+                "updatemenus[0].bordercolor": "#38bdf8",
+                "updatemenus[0].font.color": "#000000",
+                "updatemenus[0].pad.r": 0,
             }
             _pt_off = {
                 "hovermode": False,
@@ -10155,6 +10179,10 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "yaxis.showspikes": False,
                 "xaxis.showticklabels": False,
                 "xaxis.showspikes": False,
+                "updatemenus[0].bgcolor": "rgba(22, 27, 34, 0.90)",
+                "updatemenus[0].bordercolor": "#475569",
+                "updatemenus[0].font.color": "#cbd5e1",
+                "updatemenus[0].pad.r": 15,
             }
             if show_vol:
                 _pt_on["xaxis2.showticklabels"] = True
@@ -10165,24 +10193,30 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             else:
                 _pt_on["xaxis.showticklabels"] = True
 
+            _btn_args, _btn_args2 = (_pt_off, _pt_on) if show_crosshair else (_pt_on, _pt_off)
+
             fig.update_layout(
                 updatemenus=[dict(
                     type="buttons",
                     direction="left",
-                    showactive=True,
-                    active=0 if show_crosshair else -1,
+                    showactive=False,
                     x=1.0, xanchor="right",
                     y=1.0, yanchor="top",
-                    pad=dict(r=26, t=1, b=0, l=0),
-                    bgcolor="#94a3b8",
-                    bordercolor="#cbd5e1",
+                    pad=dict(r=0 if show_crosshair else 15, t=1, b=0, l=0),
+                    bgcolor="#00BFFF" if show_crosshair else "rgba(22, 27, 34, 0.90)",
+                    bordercolor="#38bdf8" if show_crosshair else "#475569",
                     borderwidth=1,
-                    font=dict(size=8.5, color="#000000", family="monospace"),
+                    font=dict(
+                        size=8,
+                        color="#000000" if show_crosshair else "#cbd5e1",
+                        family="monospace",
+                        weight="bold"
+                    ),
                     buttons=[dict(
-                        label="⌖ P/T",
+                        label="PT",
                         method="relayout",
-                        args=[_pt_on],
-                        args2=[_pt_off]
+                        args=[_btn_args],
+                        args2=[_btn_args2]
                     )]
                 )]
             )
