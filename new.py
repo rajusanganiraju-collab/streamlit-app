@@ -7831,13 +7831,13 @@ def _refresh_locked_alerts_live(df_universe):
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
 def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None, rc=None):
-    """Locks BUY/SELL, SL & TGT on closed 5m candles during live market + shows LIVE / FAR / TGT / SL status."""
+    """Locks BUY/SELL, SL & TGT strictly from 10:00 AM - 02:00 PM closed 5m candles + shows LIVE / FAR / TGT / SL."""
     try:
         if fig is None or df_chart is None or df_chart.empty:
             return fig, None
 
         rc_kw = rc if isinstance(rc, dict) else {}
-        today_k = now_ist().strftime("%Y-%m-%d") + "_v4"
+        today_k = now_ist().strftime("%Y-%m-%d") + "_v5_10to2"
         zone_store = _SS.setdefault("ai_pred_locked_zones", {})
         if _SS.get("ai_pred_zone_date") != today_k:
             zone_store.clear()
@@ -7851,12 +7851,18 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         if len(d) >= 2 and isinstance(d.index, pd.DatetimeIndex):
             _sess = (d.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
             d = d[_sess == _sess.iloc[-1]]
-        if d.empty:
+        if d.empty or not isinstance(d.index, pd.DatetimeIndex):
             return fig, None
 
-        # Live market lo running (unclosed) candle skip chesi closed candles meedane signal detect cheyadam
+        # Live market lo unclosed candle skip cheyadam
         d_sig = d.iloc[:-1] if (is_market_open() and len(d) > 2) else d
-        n_d = len(d_sig)
+
+        # Strict 10:00 AM (600m) to 02:00 PM (840m) signal window
+        bar_mins = d_sig.index.hour * 60 + d_sig.index.minute
+        win_idxs = [i for i, m in enumerate(bar_mins) if 600 <= m <= 840]
+        if not win_idxs:
+            return fig, None
+        win_start, win_end = win_idxs[0], win_idxs[-1]
 
         if "VWAP" in d_sig.columns and d_sig["VWAP"].notna().any():
             vwap_s = d_sig["VWAP"].ffill().bfill()
@@ -7879,16 +7885,21 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
         if lock_key not in zone_store:
             vwap_cond = (d_sig["Close"] >= vwap_s) if is_b else (d_sig["Close"] <= vwap_s)
-            vwap_start = n_d - 1
-            while vwap_start > 0:
+            win_valid = [i for i in range(win_start, win_end + 1) if bool(vwap_cond.iloc[i])]
+            if not win_valid:
+                return fig, None
+
+            # 10 AM - 2 PM window lopala current VWAP trend leg start kanukkovadam
+            vwap_start = win_valid[-1]
+            while vwap_start > win_start:
                 if bool(vwap_cond.iloc[vwap_start - 1]):
                     vwap_start -= 1
-                elif vwap_start > 1 and bool(vwap_cond.iloc[vwap_start - 2]):
+                elif vwap_start > win_start + 1 and bool(vwap_cond.iloc[vwap_start - 2]):
                     vwap_start -= 2
                 else:
                     break
 
-            scan_from = max(1, vwap_start) if n_d > 1 else 0
+            scan_from = max(win_start, vwap_start)
             sig_idx = scan_from
 
             if "CVD" in strat_u:
@@ -7896,21 +7907,22 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 flips = bf if is_b else sf
                 valid_f = [
                     i for i in flips
-                    if i >= scan_from
+                    if scan_from <= i <= win_end
                     and ((is_b and float(d_sig["Close"].iloc[i]) >= float(vwap_s.iloc[i]))
                          or ((not is_b) and float(d_sig["Close"].iloc[i]) <= float(vwap_s.iloc[i])))
                 ]
                 if valid_f:
                     sig_idx = valid_f[0]
-                elif flips:
-                    in_dir = [i for i in flips if i >= scan_from]
-                    sig_idx = in_dir[0] if in_dir else flips[0]
+                else:
+                    in_win_f = [i for i in flips if win_start <= i <= win_end]
+                    sig_idx = in_win_f[0] if in_win_f else scan_from
 
-            elif ("ORB" in strat_u or "1-HR" in strat_u) and n_d > 12:
+            elif ("ORB" in strat_u or "1-HR" in strat_u) and len(d_sig) > 12:
                 orb_h = float(d_sig["High"].iloc[:12].max())
                 orb_l = float(d_sig["Low"].iloc[:12].min())
+                orb_from = max(12, win_start)
                 found_orb = False
-                for i in range(12, n_d):
+                for i in range(orb_from, win_end + 1):
                     c_i = float(d_sig["Close"].iloc[i])
                     if (is_b and c_i > orb_h) or ((not is_b) and c_i < orb_l):
                         sig_idx = i
@@ -7921,7 +7933,7 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
             elif any(k in strat_u for k in ("DIP", "BOUNCE", "REJECT")):
                 found_dip = False
-                for i in range(scan_from, n_d):
+                for i in range(scan_from, win_end + 1):
                     vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
                     if is_b and float(d_sig["Low"].iloc[i]) <= max(vw_i, em_i) * 1.004 and float(d_sig["Close"].iloc[i]) > em_i and float(d_sig["Close"].iloc[i]) >= float(d_sig["Open"].iloc[i]):
                         sig_idx = i
@@ -7936,11 +7948,11 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
             else:
                 found_tr = False
-                for i in range(scan_from, n_d):
+                for i in range(scan_from, win_end + 1):
                     c_i, o_i = float(d_sig["Close"].iloc[i]), float(d_sig["Open"].iloc[i])
                     vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
                     dir_ok = (c_i >= vw_i and c_i >= em_i and c_i >= o_i) if is_b else (c_i <= vw_i and c_i <= em_i and c_i <= o_i)
-                    vol_ok = (vwap_start > 0) or (float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.15)
+                    vol_ok = (vwap_start > win_start) or (float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.15)
                     if dir_ok and vol_ok:
                         sig_idx = i
                         found_tr = True
@@ -7948,9 +7960,9 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 if not found_tr:
                     sig_idx = scan_from
 
-            sig_idx = max(0, min(n_d - 1, int(sig_idx)))
+            sig_idx = max(win_start, min(win_end, int(sig_idx)))
             sig_ts = d_sig.index[sig_idx]
-            sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p") if isinstance(d_sig.index, pd.DatetimeIndex) else now_ist().strftime("%I:%M %p")
+            sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p")
 
             ltp_sig = float(d_sig["Close"].iloc[sig_idx])
             vw = float(vwap_s.iloc[sig_idx]) if float(vwap_s.iloc[sig_idx]) > 0 else ltp_sig
@@ -7985,7 +7997,6 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
         sig_tm_lbl = lz.get("sig_time", "")
 
-        # Live Status Check (TGT / SL / FAR / LIVE) using post-signal candles
         st_tag = "⚡LIVE"
         d_post = d[d.index > lz["sig_ts"]] if lz.get("sig_ts") is not None else pd.DataFrame()
         cur_ltp = float(d["Close"].iloc[-1])
@@ -8011,14 +8022,12 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
         ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} ({sig_tm_lbl}) {st_tag}"
 
-        # 1. Shaded Buying / Selling Zone
         fig.add_hrect(
             y0=lz["z_low"], y1=lz["z_high"],
             fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
             line_width=0, layer="below", **rc_kw
         )
 
-        # 2. Exact Trigger Candle Vertical Line + Diamond Marker
         _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
         if len(_pos_arr) > 0:
             sig_x = int(_pos_arr[0])
@@ -8035,7 +8044,6 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 **rc_kw
             )
 
-        # 3. Locked Entry (with Time & Live Status), SL & TGT Lines (Bold Black Text)
         fig.add_hline(
             y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
             annotation_text=ent_lbl, annotation_position="top left",
@@ -12662,6 +12670,14 @@ def render_live_ui():
     elif watchlist_mode in ["High Score Stocks 🔥", "Terminal Tables 🗃️"]:
         df_filtered = df_stocks[df_stocks['S'] >= 10].copy()
     elif "AI Predictions" in watchlist_mode:
+    _now_ai_dt = now_ist()
+        _now_ai_t = _now_ai_dt.time()
+        _today_ai_str = _now_ai_dt.strftime('%Y-%m-%d')
+        _is_ai_fno = (watchlist_mode == "🤖 AI Predictions (F&O)")
+        _ai_10_2_set = _SS.setdefault('ai_fno_10_2_syms', set())
+        if _SS.get('ai_fno_10_2_date') != _today_ai_str:
+            _ai_10_2_set.clear()
+            _SS['ai_fno_10_2_date'] = _today_ai_str
         # 🔥 STEP A: FIX RVOL (VolX) FROM 5-MIN CHARTS SO AFTERNOON/CLOSED MARKET NEVER SHOWS 0.3x
         _true_5m_volx = {}
         for _ft_v, _df5_v in processed_charts.items():
@@ -13054,6 +13070,18 @@ def render_live_ui():
             df_filtered['T1'] = np.where(is_buy, (df_filtered['P'] + risk_amt).round(2), (df_filtered['P'] - risk_amt).round(2))
             df_filtered['T2'] = np.where(is_buy, (df_filtered['P'] + risk_amt * 2.0).round(2), (df_filtered['P'] - risk_amt * 2.0).round(2))
 
+    if _is_ai_fno and is_market_open():
+            if _now_ai_t < dt_time(10, 0):
+                # 10:00 AM mundu AI Predictions (F&O) lo signals raavu
+                df_filtered = pd.DataFrame(columns=df_filtered.columns)
+            elif _now_ai_t <= dt_time(14, 0):
+                # 10:00 AM - 2:00 PM madhya qualify ayina stocks save cheyadam
+                if not df_filtered.empty:
+                    _ai_10_2_set.update(df_filtered['Fetch_T'].tolist())
+            else:
+                # 2:00 PM taruvata kotha stocks add avvavu; 10 AM - 2 PM lo vachinavi matrame live tracking lo untayi
+                if not df_filtered.empty:
+                    df_filtered = df_filtered[df_filtered['Fetch_T'].isin(_ai_10_2_set)].copy()
     elif watchlist_mode in ["Swing Trading 📈", "Legendary Strategy 🏆"]:
         has_history = (df_filtered['SMA200'] > 0) & (df_filtered['SMA150'] > 0)
         min_c1 = (df_filtered['P'] > df_filtered['SMA150']) & (df_filtered['P'] > df_filtered['SMA200'])
