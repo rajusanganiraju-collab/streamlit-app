@@ -975,7 +975,7 @@ def is_market_open():
 def get_minutes_passed():
     now = now_ist()
     if now.weekday() >= 5: return 375
-    if now.time() < dt_time(9, 15): return 1
+    if now.time() < dt_time(9, 15): return 375
     if now.time() > dt_time(15, 30): return 375
     open_time = now.replace(hour=9, minute=15, second=0)
     return min(375, max(1, int((now - open_time).total_seconds() / 60)))
