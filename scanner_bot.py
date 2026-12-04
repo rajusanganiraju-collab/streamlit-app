@@ -298,7 +298,7 @@ def detect_10ema_onesided_trend(d5_tod, is_b, ltp, vwap, ema10, ema10_slope_pct)
 
 def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now_dt):
     now_t = now_dt.time()
-    if not (dt_time(9, 20) <= now_t <= dt_time(13, 45)):
+    if not (dt_time(10, 0) <= now_t <= dt_time(14, 0)):
         return
     if len(today_map) >= 8:
         return
