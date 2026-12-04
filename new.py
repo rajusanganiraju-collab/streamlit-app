@@ -7989,23 +7989,26 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 **rc_kw
             )
 
-        # 3. Locked Entry (with Time), SL & TGT Lines
+        # 3. Locked Entry (with Time), SL & TGT Lines (Bold Black Text)
         fig.add_hline(
             y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
             annotation_text=ent_lbl, annotation_position="top left",
-            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor=ent_col, **rc_kw
+            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+            annotation_bgcolor=ent_col, **rc_kw
         )
         fig.add_hline(
             y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.2,
             annotation_text=f"SL ₹{lz['sl']:.1f}",
             annotation_position="bottom left" if lz["is_b"] else "top left",
-            annotation_font=dict(size=8, color="#ffffff"), annotation_bgcolor="#d32f2f", **rc_kw
+            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+            annotation_bgcolor="#ff6b6b", **rc_kw
         )
         fig.add_hline(
             y=lz["tgt"], line_dash="dash", line_color="#00e676", line_width=1.2,
             annotation_text=f"TGT ₹{lz['tgt']:.1f}",
             annotation_position="top right" if lz["is_b"] else "bottom right",
-            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor="#00e676", **rc_kw
+            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+            annotation_bgcolor="#00e676", **rc_kw
         )
         return fig, lz
     except Exception:
