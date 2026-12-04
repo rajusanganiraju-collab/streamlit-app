@@ -1,5 +1,4 @@
 import os
-import re
 import json
 from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
@@ -68,9 +67,9 @@ def send_telegram(msg_text):
 
 
 def get_worksheet():
-    sa_raw = os.environ.get("GCP_SERVICE_ACCOUNT", "").strip()
+    sa_raw = (os.environ.get("GCP_SERVICE_ACCOUNT") or os.environ.get("GCP_CREDENTIALS") or "").strip()
     if not sa_raw:
-        raise RuntimeError("Missing GCP_SERVICE_ACCOUNT secret!")
+        raise RuntimeError("Missing GCP_SERVICE_ACCOUNT / GCP_CREDENTIALS secret!")
     sa_info = json.loads(sa_raw)
     scopes = [
         "https://www.googleapis.com/auth/spreadsheets",
@@ -164,6 +163,8 @@ def fix_ist_index(df):
     if df is None or df.empty:
         return pd.DataFrame()
     d = df.copy()
+    if isinstance(d.columns, pd.MultiIndex):
+        d.columns = d.columns.get_level_values(0)
     if d.index.tz is None:
         d.index = d.index.tz_localize("UTC").tz_convert(IST)
     else:
@@ -203,7 +204,6 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
         sl = float(item["SL"])
         tg = float(item["Target"])
         is_b = (item["Side"] == "BUY")
-        strats_txt = str(item.get("Strategies", ""))
 
         try:
             lt_dt = pd.to_datetime(item["Lock_Time"], format="%I:%M %p")
@@ -216,23 +216,7 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
         if d5_post.empty:
             d5_post = d5_today
 
-        m_split = re.search(r"E1:([0-9.]+)\s+E2:([0-9.]+)", strats_txt)
-        if m_split:
-            e1_p = float(m_split.group(1))
-            e2_p = float(m_split.group(2))
-            if is_b:
-                f1 = d5_post[d5_post["Low"] <= e1_p]
-                f2 = d5_post[d5_post["Low"] <= e2_p]
-            else:
-                f1 = d5_post[d5_post["High"] >= e1_p]
-                f2 = d5_post[d5_post["High"] >= e2_p]
-
-            if not f1.empty:
-                item["_triggered"] = True
-                d5_post = d5_post[d5_post.index >= f1.index[0]]
-                ent = round((e1_p + e2_p) / 2.0, 2) if not f2.empty else round(e1_p, 2)
-                item["Entry"] = ent
-        elif not item["_triggered"]:
+        if not item["_triggered"]:
             fill_bars = d5_post[d5_post["Low"] <= ent] if is_b else d5_post[d5_post["High"] >= ent]
             if not fill_bars.empty:
                 item["_triggered"] = True
@@ -255,9 +239,7 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
                 item["Outcome"] = "TGT"
                 pnl = ((tg - ent) / ent * 100.0) if is_b else ((ent - tg) / ent * 100.0)
                 item["PnL_Pct"] = round(pnl, 2)
-                m_t2 = re.search(r"T2:([0-9.]+)", strats_txt)
-                t2_note = f"\n🚀 Trail SL to Cost for <b>T2 (161.8%): ₹{m_t2.group(1)}</b>" if m_t2 else ""
-                send_telegram(f"🎯 <b>TARGET HIT: {sym}</b> ({item['Side']})\nEntry: ₹{ent} | TGT: ₹{tg}\nP&L: <b>{pnl:+.2f}%</b> at {hit_tm}{t2_note}")
+                send_telegram(f"🎯 <b>TARGET HIT: {sym}</b> ({item['Side']})\nEntry: ₹{ent} | TGT: ₹{tg}\nP&L: <b>{pnl:+.2f}%</b> at {hit_tm}")
             elif sl_ts is not None:
                 hit_tm = sl_ts.strftime("%I:%M %p")
                 item["Status"] = f"🛑 SL HIT ({hit_tm})"
@@ -287,6 +269,7 @@ def evaluate_existing_alerts(today_map, df_5m_all, today_str, now_dt):
 
 
 def detect_10ema_onesided_trend(d5_tod, is_b, ltp, vwap, ema10, ema10_slope_pct):
+    """Rolling last-10-bar window (min 3 bars) to catch GRASIM/CROMPTON/AXISBANK one-sided runs."""
     if len(d5_tod) < 3 or vwap <= 0 or ema10 <= 0:
         return False
 
@@ -313,107 +296,6 @@ def detect_10ema_onesided_trend(d5_tod, is_b, ltp, vwap, ema10, ema10_slope_pct)
         return (blw_vwap_ratio >= 0.80) and last3_blw_ema and (ema10_slope_pct <= -0.08) and near_ema_or_lo
 
 
-def detect_abc_fib_atr_wave(d5_tod, is_b, atr_5m, atr_1d, vwap, ema10):
-    n = len(d5_tod)
-    if n < 5 or atr_5m <= 0:
-        return None
-
-    lows = d5_tod["Low"].values.astype(float)
-    highs = d5_tod["High"].values.astype(float)
-    ltp = float(d5_tod["Close"].iloc[-1])
-
-    if is_b:
-        idx_a = int(np.argmin(lows[:-2]))
-        if idx_a >= n - 2:
-            return None
-        price_a = float(lows[idx_a])
-        idx_b = idx_a + 1 + int(np.argmax(highs[idx_a + 1 : -1]))
-        price_b = float(highs[idx_b])
-        impulse = price_b - price_a
-
-        if impulse < max(atr_5m * 2.5, price_a * 0.012):
-            return None
-        if atr_1d > 0 and impulse > (atr_1d * 1.35):
-            return None
-
-        pb_lows = lows[idx_b + 1 :]
-        pb_highs = highs[idx_b + 1 :]
-        if len(pb_lows) == 0 or float(np.mean(pb_highs - pb_lows)) > (atr_5m * 1.25):
-            return None
-
-        cur_c_low = float(np.min(pb_lows))
-        retrace_ratio = (price_b - cur_c_low) / impulse
-        fib_382 = round(price_b - 0.382 * impulse, 2)
-        fib_500 = round(price_b - 0.500 * impulse, 2)
-        fib_618 = round(price_b - 0.618 * impulse, 2)
-
-        if not (0.30 <= retrace_ratio <= 0.65) or ltp < fib_618:
-            return None
-
-        near_zone = any(abs(ltp - lvl) <= (atr_5m * 0.90) for lvl in (fib_382, fib_500, vwap, ema10))
-        if not near_zone:
-            return None
-
-        sl_786 = round(price_b - 0.786 * impulse - (0.15 * atr_5m), 2)
-        t1_100 = round(fib_500 + 1.000 * impulse, 2)
-        t2_1618 = round(fib_500 + 1.618 * impulse, 2)
-        avg_ent = round((fib_382 + fib_500) / 2.0, 2)
-        triggered = bool(cur_c_low <= fib_382)
-        first_fill = avg_ent if (triggered and cur_c_low <= fib_500) else fib_382
-    else:
-        idx_a = int(np.argmax(highs[:-2]))
-        if idx_a >= n - 2:
-            return None
-        price_a = float(highs[idx_a])
-        idx_b = idx_a + 1 + int(np.argmin(lows[idx_a + 1 : -1]))
-        price_b = float(lows[idx_b])
-        impulse = price_a - price_b
-
-        if impulse < max(atr_5m * 2.5, price_a * 0.012):
-            return None
-        if atr_1d > 0 and impulse > (atr_1d * 1.35):
-            return None
-
-        pb_highs = highs[idx_b + 1 :]
-        pb_lows = lows[idx_b + 1 :]
-        if len(pb_highs) == 0 or float(np.mean(pb_highs - pb_lows)) > (atr_5m * 1.25):
-            return None
-
-        cur_c_high = float(np.max(pb_highs))
-        retrace_ratio = (cur_c_high - price_b) / impulse
-        fib_382 = round(price_b + 0.382 * impulse, 2)
-        fib_500 = round(price_b + 0.500 * impulse, 2)
-        fib_618 = round(price_b + 0.618 * impulse, 2)
-
-        if not (0.30 <= retrace_ratio <= 0.65) or ltp > fib_618:
-            return None
-
-        near_zone = any(abs(ltp - lvl) <= (atr_5m * 0.90) for lvl in (fib_382, fib_500, vwap, ema10))
-        if not near_zone:
-            return None
-
-        sl_786 = round(price_b + 0.786 * impulse + (0.15 * atr_5m), 2)
-        t1_100 = round(fib_500 - 1.000 * impulse, 2)
-        t2_1618 = round(fib_500 - 1.618 * impulse, 2)
-        avg_ent = round((fib_382 + fib_500) / 2.0, 2)
-        triggered = bool(cur_c_high >= fib_382)
-        first_fill = avg_ent if (triggered and cur_c_high >= fib_500) else fib_382
-
-    return {
-        "price_a": round(price_a, 2),
-        "price_b": round(price_b, 2),
-        "atr_mult": round(impulse / atr_5m, 1),
-        "e1_382": fib_382,
-        "e2_500": fib_500,
-        "avg_ent": avg_ent,
-        "active_entry": first_fill,
-        "sl_786": sl_786,
-        "t1_100": t1_100,
-        "t2_1618": t2_1618,
-        "triggered": triggered
-    }
-
-
 def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now_dt):
     now_t = now_dt.time()
     if not (dt_time(9, 20) <= now_t <= dt_time(13, 45)):
@@ -433,6 +315,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
     mins_elapsed = max(10, (now_dt.hour * 60 + now_dt.minute) - 555)
     time_frac = min(1.0, mins_elapsed / 375.0)
+    min_vol_x = 1.8 if now_t <= dt_time(10, 45) else 1.35
 
     metrics = []
     above_vwap_cnt = 0
@@ -461,13 +344,6 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         pdh = float(d1_prev["High"].iloc[-1])
         pdl = float(d1_prev["Low"].iloc[-1])
         avg_vol_10d = float(d1_prev["Volume"].tail(10).mean())
-
-        tr_1d = pd.concat([
-            d1_prev["High"] - d1_prev["Low"],
-            (d1_prev["High"] - d1_prev["Close"].shift(1)).abs(),
-            (d1_prev["Low"] - d1_prev["Close"].shift(1)).abs()
-        ], axis=1).max(axis=1)
-        atr_1d = float(tr_1d.tail(14).mean())
 
         ranges_7d = (d1_prev["High"].tail(7) - d1_prev["Low"].tail(7)).values
         is_nr7 = bool(ranges_7d[-1] <= np.min(ranges_7d))
@@ -507,7 +383,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             "sym": sym, "ltp": ltp, "prev_close": prev_close, "day_c": day_c,
             "day_open": day_open, "day_high": day_high, "day_low": day_low,
             "vwap": vwap, "ema10": ema10, "ema10_slope_pct": ema10_slope_pct,
-            "atr13": atr13, "atr_1d": atr_1d, "vol_x": vol_x, "pdh": pdh, "pdl": pdl,
+            "atr13": atr13, "vol_x": vol_x, "pdh": pdh, "pdl": pdl,
             "is_nr7": is_nr7, "d5": d5_tod
         })
 
@@ -516,8 +392,8 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
     breadth_pct = (above_vwap_cnt / valid_cnt) * 100.0
     print(f"[Scan] Valid: {valid_cnt} | Breadth: {breadth_pct:.1f}% | Nifty: {nifty_c:+.2f}%")
-    allow_buy = breadth_pct >= 60.0
-    allow_sell = breadth_pct <= 40.0
+    allow_buy = breadth_pct >= 58.0
+    allow_sell = breadth_pct <= 42.0
     if not allow_buy and not allow_sell:
         return
 
@@ -534,7 +410,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         ema10 = m["ema10"]
         d5 = m["d5"]
 
-        if vol_x < 1.8 or abs(day_c) < 1.0:
+        if vol_x < min_vol_x or abs(day_c) < 1.0:
             continue
         if abs(day_c) < max(1.0, abs(nifty_c) * 1.25):
             continue
@@ -549,39 +425,40 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         bar_rng = max(0.01, float(last_bar["High"] - last_bar["Low"]))
         bar_vol_avg = float(d5["Volume"].tail(12).mean())
 
-        if bar_vol_avg <= 0 or float(last_bar["Volume"]) < bar_vol_avg * 1.2:
+        if bar_vol_avg <= 0 or float(last_bar["Volume"]) < bar_vol_avg * 1.15:
             continue
-        if is_b and m["ema10_slope_pct"] < 0.08:
+        if is_b and m["ema10_slope_pct"] < 0.06:
             continue
-        if is_s and m["ema10_slope_pct"] > -0.08:
+        if is_s and m["ema10_slope_pct"] > -0.06:
             continue
 
         matched = []
 
+        # 1. One-Sided 10-EMA Trend
         is_10ema_trend = detect_10ema_onesided_trend(d5, is_b, ltp, vwap, ema10, m["ema10_slope_pct"])
         if is_10ema_trend:
             matched.append("🌊 10EMA-Trend")
 
-        fib_wave = detect_abc_fib_atr_wave(d5, is_b, m["atr13"], m["atr_1d"], vwap, ema10)
-        if fib_wave is not None:
-            matched.append(f"📐 Fib-ABC({fib_wave['atr_mult']}xATR)")
-
-        if is_b and (last_bar["Close"] - last_bar["Low"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
+        # 2. Order-Flow Sniper
+        if is_b and (last_bar["Close"] - last_bar["Low"]) / bar_rng >= 0.70 and last_bar["Volume"] >= bar_vol_avg * 1.25:
             matched.append("🎯 Sniper")
-        elif is_s and (last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.72 and last_bar["Volume"] >= bar_vol_avg * 1.3:
+        elif is_s and (last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.70 and last_bar["Volume"] >= bar_vol_avg * 1.25:
             matched.append("🎯 Sniper")
 
+        # 3. 5m CVD Flip
         if is_b and prev_bar["Close"] < prev_bar["Open"] and last_bar["Close"] > prev_bar["High"]:
             matched.append("🔬 CVD-Flip BUY")
         elif is_s and prev_bar["Close"] > prev_bar["Open"] and last_bar["Close"] < prev_bar["Low"]:
             matched.append("🔬 CVD-Flip SELL")
 
+        # 4. VWAP Cross
         if is_b and prev_bar["Close"] <= vwap and ltp > vwap:
             matched.append("⚡ VWAP-Cross")
         elif is_s and prev_bar["Close"] >= vwap and ltp < vwap:
             matched.append("⚡ VWAP-Cross")
 
-        if len(d5) > 12 and now_t <= dt_time(10, 45):
+        # 5. 1-Hr ORB (Active till 11:30 AM to capture 10 AM policy/news breakouts)
+        if len(d5) > 12 and now_t <= dt_time(11, 30):
             orb_h = float(d5["High"].iloc[:12].max())
             orb_l = float(d5["Low"].iloc[:12].min())
             if is_b and ltp > orb_h:
@@ -589,105 +466,84 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             elif is_s and ltp < orb_l:
                 matched.append("🔥 1Hr-ORB")
 
+        # 6. NR7 Breakout
         if m["is_nr7"]:
             if is_b and ltp > m["pdh"]:
                 matched.append("💎 NR7-BO")
             elif is_s and ltp < m["pdl"]:
                 matched.append("💎 NR7-BO")
 
+        # 7. Gap & Go (SELL-side only)
         gap_pct = (m["day_open"] - m["prev_close"]) / m["prev_close"] * 100.0
-        if is_s and gap_pct <= -0.8 and ltp <= m["day_open"]:
+        if is_s and gap_pct <= -0.8 and ltp <= m["day_open"] and now_t <= dt_time(11, 0):
             matched.append("🩸 Gap&Go")
 
-        if is_b and ltp > m["pdh"] and prev_bar["Close"] <= m["pdh"]:
+        # 8. PDH / PDL Breakout (All-day till 1:45 PM)
+        if is_b and ltp > m["pdh"]:
             matched.append("💥 PDH-BO")
         elif (
             is_s
             and ltp < m["pdl"]
-            and prev_bar["Close"] >= m["pdl"]
             and ltp <= vwap * 0.997
             and last_bar["High"] <= vwap * 1.001
-            and ((last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.60)
+            and ((last_bar["High"] - last_bar["Close"]) / bar_rng >= 0.58)
         ):
             matched.append("💥 PDL-BO")
 
-        if is_b and last_bar["Low"] <= ema10 * 1.002 and ltp > ema10:
+        # 9. Dip-Bounce / Rally-Reject
+        if is_b and last_bar["Low"] <= ema10 * 1.003 and ltp > ema10:
             matched.append("🪃 Dip-Bounce")
-        elif is_s and last_bar["High"] >= ema10 * 0.998 and ltp < ema10:
+        elif is_s and last_bar["High"] >= ema10 * 0.997 and ltp < ema10:
             matched.append("🪃 Rally-Reject")
 
-        # Profit-Weighted Strategy Scoring (Tier-1: +6, Tier-2: +5, Tier-3 Helpers: +2)
-        strat_pts = 0
-        has_core_engine = False
-        for s_tag in matched:
-            if any(k in s_tag for k in ("1Hr-ORB", "PDH-BO", "NR7-BO", "10EMA-Trend")):
-                strat_pts += 6
-                has_core_engine = True
-            elif any(k in s_tag for k in ("Sniper", "CVD-Flip", "Fib-ABC")):
-                strat_pts += 5
-                has_core_engine = True
-            else:
-                strat_pts += 2
-
-        if not has_core_engine:
-            continue
+        # Restored Proven 2-Strategy Rule (3 strategies in 9:20-9:30 AM opening noise)
         if now_t < dt_time(9, 30):
-            if strat_pts < 12 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
+            if len(matched) < 3 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
                 continue
-        elif strat_pts < 9:
+        elif len(matched) < 2:
             continue
 
-        prob = min(99, int(81 + strat_pts + min(6, vol_x)))
+        prob = min(99, int(84 + len(matched) * 3 + min(6, vol_x)))
         if prob < 90:
             continue
 
         has_direct = any(k in " ".join(matched) for k in ("1Hr-ORB", "NR7-BO", "PDH-BO", "PDL-BO", "Gap&Go", "10EMA-Trend"))
-        if fib_wave is not None and not has_direct:
-            entry_p = fib_wave["active_entry"]
-            sl_p = fib_wave["sl_786"]
-            tg_p = fib_wave["t1_100"]
-            triggered = fib_wave["triggered"]
-            strat_summary = (
-                f"📐 Fib-ABC({prob}%) E1:{fib_wave['e1_382']} E2:{fib_wave['e2_500']} T2:{fib_wave['t2_1618']} | "
-                + " + ".join([s.split(" ", 1)[-1] for s in matched if "Fib-ABC" not in s][:2])
-            )
-            use_fib_alert = True
+        if has_direct:
+            entry_p = round(ltp, 2)
+            triggered = True
         else:
-            use_fib_alert = False
-            if has_direct:
+            pb_lvl = round(max(ema10, vwap), 2) if is_b else round(min(ema10, vwap), 2)
+            if (is_b and ltp <= pb_lvl * 1.003) or (is_s and ltp >= pb_lvl * 0.997):
                 entry_p = round(ltp, 2)
                 triggered = True
             else:
-                pb_lvl = round(max(ema10, vwap), 2) if is_b else round(min(ema10, vwap), 2)
-                if (is_b and ltp <= pb_lvl * 1.002) or (is_s and ltp >= pb_lvl * 0.998):
-                    entry_p = round(ltp, 2)
-                    triggered = True
-                else:
-                    entry_p = pb_lvl
-                    triggered = False
+                entry_p = pb_lvl
+                triggered = False
 
-            atr_dist = max(m["atr13"] * 1.35, entry_p * 0.0035)
-            atr_dist = min(atr_dist, entry_p * 0.014)
-            if is_b:
-                swing_l = float(d5["Low"].tail(5).min())
-                sl_ref = min(entry_p - atr_dist, swing_l * 0.999)
-                if is_10ema_trend:
-                    sl_ref = min(sl_ref, ema10 - (0.5 * m["atr13"]))
-                sl_p = max(round(sl_ref, 2), round(entry_p * 0.986, 2))
-                risk = max(entry_p * 0.0035, entry_p - sl_p)
-                tg_p = round(entry_p + risk * 2.2, 2)
-            else:
-                swing_h = float(d5["High"].tail(5).max())
-                sl_ref = max(entry_p + atr_dist, swing_h * 1.001)
-                if is_10ema_trend:
-                    sl_ref = max(sl_ref, ema10 + (0.5 * m["atr13"]))
-                sl_p = min(round(sl_ref, 2), round(entry_p * 1.014, 2))
-                risk = max(entry_p * 0.0035, sl_p - entry_p)
-                tg_p = round(entry_p - risk * 2.2, 2)
-            lead_tag = "🌊 10EMA-Trend" if is_10ema_trend else "🎯 Sniper"
-            strat_summary = f"{lead_tag}({prob}%) + " + " + ".join([s.split(" ", 1)[-1] for s in matched if "10EMA-Trend" not in s and "Sniper" not in s][:2])
+        atr_dist = max(m["atr13"] * 1.35, entry_p * 0.004)
+        atr_dist = min(atr_dist, entry_p * 0.014)
+        if is_b:
+            swing_l = float(d5["Low"].tail(5).min())
+            sl_ref = min(entry_p - atr_dist, swing_l * 0.999)
+            if is_10ema_trend:
+                sl_ref = min(sl_ref, ema10 - (0.5 * m["atr13"]))
+            sl_p = max(round(sl_ref, 2), round(entry_p * 0.986, 2))
+            risk = max(entry_p * 0.004, entry_p - sl_p)
+            tg_p = round(entry_p + risk * 2.2, 2)
+        else:
+            swing_h = float(d5["High"].tail(5).max())
+            sl_ref = max(entry_p + atr_dist, swing_h * 1.001)
+            if is_10ema_trend:
+                sl_ref = max(sl_ref, ema10 + (0.5 * m["atr13"]))
+            sl_p = min(round(sl_ref, 2), round(entry_p * 1.014, 2))
+            risk = max(entry_p * 0.004, sl_p - entry_p)
+            tg_p = round(entry_p - risk * 2.2, 2)
 
-        score = prob * 10 + strat_pts * 2 + vol_x + abs(day_c)
+        lead_tag = "🌊 10EMA-Trend" if is_10ema_trend else "🎯 Sniper"
+        other_tags = [s.split(" ", 1)[-1] for s in matched if "10EMA-Trend" not in s and "Sniper" not in s][:2]
+        strat_summary = f"{lead_tag}({prob}%)" + ((" + " + " + ".join(other_tags)) if other_tags else "")
+
+        score = prob * 10 + len(matched) * 5 + vol_x + abs(day_c)
         candidates.append({
             "score": score,
             "Date": today_str,
@@ -702,8 +558,7 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
             "Status": ("🟢 ACTIVE" if is_b else "🔴 ACTIVE") if triggered else "⏳ WAITING ENTRY",
             "Outcome": "ACTIVE" if triggered else "WAIT",
             "PnL_Pct": 0.0,
-            "_triggered": triggered,
-            "_fib_wave": fib_wave if use_fib_alert else None
+            "_triggered": triggered
         })
 
     slots_left = max(0, 8 - len(today_map))
@@ -712,25 +567,14 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
 
     for pk in top_picks:
         sym = pk["Symbol"]
-        fw = pk.pop("_fib_wave", None)
         today_map[sym] = pk
-        if fw is not None:
-            send_telegram(
-                f"📐 <b>5m FIB-ATR ALERT: {sym} ({pk['Side']})</b>\n"
-                f"⏰ Time: {pk['Lock_Time']} | Wave A→B: ₹{fw['price_a']}→₹{fw['price_b']} ({fw['atr_mult']}x ATR)\n"
-                f"1️⃣ <b>1st {pk['Side']} (50% @ 38.2% Fib):</b> ₹{fw['e1_382']}\n"
-                f"2️⃣ <b>2nd {pk['Side']} (50% @ 50.0% Fib):</b> ₹{fw['e2_500']} (Avg: ₹{fw['avg_ent']})\n"
-                f"🛑 <b>Deep SL (78.6% Fib):</b> ₹{fw['sl_786']}\n"
-                f"🎯 <b>T1 (100% Ext):</b> ₹{fw['t1_100']} | 🚀 <b>T2 (161.8% Ext):</b> ₹{fw['t2_1618']}"
-            )
-        else:
-            send_telegram(
-                f"🔔 <b>5m ALERT: {sym} ({pk['Side']})</b>\n"
-                f"⏰ Time: {pk['Lock_Time']} | {pk['Status']}\n"
-                f"💰 Entry: <b>₹{pk['Entry']}</b>\n"
-                f"🛑 SL: <b>₹{pk['SL']}</b> | 🎯 TGT: <b>₹{pk['Target']}</b>\n"
-                f"⚡ Setups: {pk['Strategies']}"
-            )
+        send_telegram(
+            f"🔔 <b>5m ALERT: {sym} ({pk['Side']})</b>\n"
+            f"⏰ Time: {pk['Lock_Time']} | {pk['Status']}\n"
+            f"💰 Entry: <b>₹{pk['Entry']}</b>\n"
+            f"🛑 SL: <b>₹{pk['SL']}</b> | 🎯 TGT: <b>₹{pk['Target']}</b>\n"
+            f"⚡ Setups: {pk['Strategies']}"
+        )
 
 
 def main():
