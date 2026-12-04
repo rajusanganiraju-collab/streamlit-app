@@ -7266,30 +7266,29 @@ st.markdown("""
         padding: 0px !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar {
-    /* ⌖ Mini-Chart Round PT Button & Fullscreen Icon Side-by-Side */
+    /* ⌖ Price/Time Icon: Fullscreen icon laage hover chesinappude round icon ga kanipistundi */
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button,
     div[data-testid="stFullScreenFrame"] g.updatemenu-button {
-        transform: scale(0.76) !important;
+        opacity: 0 !important;
+        transform: scale(0.82) !important;
         transform-box: fill-box !important;
         transform-origin: top right !important;
+        transition: opacity 0.15s ease !important;
         cursor: pointer !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot:hover g.updatemenu-button,
+    div[data-testid="stFullScreenFrame"] .js-plotly-plot:hover g.updatemenu-button,
+    div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-button {
+        opacity: 1 !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button rect.updatemenu-item-rect,
     div[data-testid="stFullScreenFrame"] g.updatemenu-button rect.updatemenu-item-rect {
-        rx: 12px !important;
-        ry: 12px !important;
+        rx: 14px !important;
+        ry: 14px !important;
     }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"] {
-        opacity: 0.72 !important;
-        transition: opacity 0.15s ease !important;
-    }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"]:hover {
-        opacity: 1 !important;
-    }
-        top: 2px !important;
-        right: 30px !important;
-        z-index: 105 !important;
-        background: transparent !important;
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button:hover rect.updatemenu-item-rect,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover rect.updatemenu-item-rect {
+        fill: rgba(255, 255, 255, 0.12) !important;
     }
     /* 🔥 Full Screen (⛶) nokkinappudu MATRAME Mini-Chart peddaga (88vh) kanipinchela */
     div[data-testid="stFullScreenFrame"]:fullscreen div[data-testid="stPlotlyChart"],
@@ -10158,7 +10157,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 fixedrange=True, range=_y_rng_final, **rc
             )
 
-            # ⌖ Compact Round PT Button right beside Fullscreen (⛶) icon
+            # ⌖ Crosshair Icon (Price/Time ON/OFF) — Fullscreen icon pakkane hover lo kanipistundi
             _pt_on = {
                 "hovermode": "closest",
                 "margin.r": 42,
@@ -10166,9 +10165,8 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "yaxis.showticklabels": True,
                 "yaxis.showspikes": True,
                 "xaxis.showspikes": True,
-                "updatemenus[0].bgcolor": "#00BFFF",
-                "updatemenus[0].bordercolor": "#38bdf8",
-                "updatemenus[0].font.color": "#000000",
+                "updatemenus[0].bgcolor": "rgba(0, 191, 255, 0.22)",
+                "updatemenus[0].font.color": "#00BFFF",
                 "updatemenus[0].pad.r": 0,
             }
             _pt_off = {
@@ -10179,10 +10177,9 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "yaxis.showspikes": False,
                 "xaxis.showticklabels": False,
                 "xaxis.showspikes": False,
-                "updatemenus[0].bgcolor": "rgba(22, 27, 34, 0.90)",
-                "updatemenus[0].bordercolor": "#475569",
-                "updatemenus[0].font.color": "#cbd5e1",
-                "updatemenus[0].pad.r": 15,
+                "updatemenus[0].bgcolor": "rgba(0, 0, 0, 0)",
+                "updatemenus[0].font.color": "#94a3b8",
+                "updatemenus[0].pad.r": 22,
             }
             if show_vol:
                 _pt_on["xaxis2.showticklabels"] = True
@@ -10202,18 +10199,16 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     showactive=False,
                     x=1.0, xanchor="right",
                     y=1.0, yanchor="top",
-                    pad=dict(r=0 if show_crosshair else 15, t=1, b=0, l=0),
-                    bgcolor="#00BFFF" if show_crosshair else "rgba(22, 27, 34, 0.90)",
-                    bordercolor="#38bdf8" if show_crosshair else "#475569",
-                    borderwidth=1,
+                    pad=dict(r=0 if show_crosshair else 22, t=0, b=0, l=0),
+                    bgcolor="rgba(0, 191, 255, 0.22)" if show_crosshair else "rgba(0, 0, 0, 0)",
+                    borderwidth=0,
                     font=dict(
-                        size=8,
-                        color="#000000" if show_crosshair else "#cbd5e1",
-                        family="monospace",
-                        weight="bold"
+                        size=14,
+                        color="#00BFFF" if show_crosshair else "#94a3b8",
+                        family="sans-serif"
                     ),
                     buttons=[dict(
-                        label="PT",
+                        label="⌖",
                         method="relayout",
                         args=[_btn_args],
                         args2=[_btn_args2]
@@ -10226,8 +10221,14 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 width="stretch",
                 key=f"plot_{fetch_sym}_{key_suffix}_{timeframe}_{show_vol}_{show_crosshair}",
                 config={
-                    "displayModeBar": False,
+                    "displayModeBar": "hover",
                     "displaylogo": False,
+                    "modeBarButtonsToRemove": [
+                        "toImage",
+                        "zoom2d", "pan2d", "select2d", "lasso2d",
+                        "zoomIn2d", "zoomOut2d", "autoScale2d", "resetScale2d",
+                        "hoverClosestCartesian", "hoverCompareCartesian", "toggleSpikelines"
+                    ],
                 },
             )
 
