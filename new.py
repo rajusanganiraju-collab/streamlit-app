@@ -8090,16 +8090,29 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 5
                 has_pullback = True
 
+        # Profit-Weighted Strategy Scoring (Tier-1: +6, Tier-2: +5, Tier-3 Helpers: +2)
+        strat_pts = 0
+        has_core_engine = False
+        for s_tag in matched:
+            if any(k in s_tag for k in ("1Hr-ORB", "PDH-BO", "NR7-BO", "10EMA-Trend")):
+                strat_pts += 6
+                has_core_engine = True
+            elif any(k in s_tag for k in ("Sniper", "CVD-Flip", "Fib-ABC")):
+                strat_pts += 5
+                has_core_engine = True
+            else:
+                strat_pts += 2
+
+        if not has_core_engine:
+            continue
         if now_t < dt_time(9, 30):
-            if len(matched_strats) < 3 or not (any("Sniper" in s for s in matched_strats) and any("VWAP-Cross" in s for s in matched_strats)):
+            if strat_pts < 12 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
                 continue
-        elif len(matched_strats) < 2:
+        elif strat_pts < 9:
             continue
 
-        pwr_score = 16.0 + (abs(day_c) * 3.0) + (min(vol_x, 5.0) * 2.4)
-        order_flow_p = bull_p if is_b else bear_p
-        raw_prob = int(min(99, round(58 + (pwr_score * 0.60) + bonus_prob + (4 if order_flow_p >= 75 else 0))))
-        if raw_prob < 90:
+        prob = min(99, int(81 + strat_pts + min(6, vol_x)))
+        if prob < 90:
             continue
 
         if sym in saved_locks:
