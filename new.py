@@ -13070,7 +13070,7 @@ def render_live_ui():
             df_filtered['T1'] = np.where(is_buy, (df_filtered['P'] + risk_amt).round(2), (df_filtered['P'] - risk_amt).round(2))
             df_filtered['T2'] = np.where(is_buy, (df_filtered['P'] + risk_amt * 2.0).round(2), (df_filtered['P'] - risk_amt * 2.0).round(2))
 
-    if _is_ai_fno and is_market_open():
+        if _is_ai_fno and is_market_open():
             if _now_ai_t < dt_time(10, 0):
                 # 10:00 AM mundu AI Predictions (F&O) lo signals raavu
                 df_filtered = pd.DataFrame(columns=df_filtered.columns)
@@ -13082,6 +13082,7 @@ def render_live_ui():
                 # 2:00 PM taruvata kotha stocks add avvavu; 10 AM - 2 PM lo vachinavi matrame live tracking lo untayi
                 if not df_filtered.empty:
                     df_filtered = df_filtered[df_filtered['Fetch_T'].isin(_ai_10_2_set)].copy()
+
     elif watchlist_mode in ["Swing Trading 📈", "Legendary Strategy 🏆"]:
         has_history = (df_filtered['SMA200'] > 0) & (df_filtered['SMA150'] > 0)
         min_c1 = (df_filtered['P'] > df_filtered['SMA150']) & (df_filtered['P'] > df_filtered['SMA200'])
