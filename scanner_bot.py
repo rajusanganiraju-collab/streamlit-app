@@ -623,15 +623,28 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         elif is_s and last_bar["High"] >= ema10 * 0.998 and ltp < ema10:
             matched.append("🪃 Rally-Reject")
 
+        # Profit-Weighted Strategy Scoring (Tier-1: +6, Tier-2: +5, Tier-3 Helpers: +2)
+        strat_pts = 0
+        has_core_engine = False
+        for s_tag in matched:
+            if any(k in s_tag for k in ("1Hr-ORB", "PDH-BO", "NR7-BO", "10EMA-Trend")):
+                strat_pts += 6
+                has_core_engine = True
+            elif any(k in s_tag for k in ("Sniper", "CVD-Flip", "Fib-ABC")):
+                strat_pts += 5
+                has_core_engine = True
+            else:
+                strat_pts += 2
+
+        if not has_core_engine:
+            continue
         if now_t < dt_time(9, 30):
-            has_sniper = any("Sniper" in s for s in matched)
-            has_vwap = any("VWAP-Cross" in s for s in matched)
-            if len(matched) < 3 or not (has_sniper and has_vwap):
+            if strat_pts < 12 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
                 continue
-        elif len(matched) < 2:
+        elif strat_pts < 9:
             continue
 
-        prob = min(99, int(84 + len(matched) * 3 + min(6, vol_x)))
+        prob = min(99, int(81 + strat_pts + min(6, vol_x)))
         if prob < 90:
             continue
 
