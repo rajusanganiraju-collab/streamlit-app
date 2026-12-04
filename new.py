@@ -10186,6 +10186,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         "hoverClosestCartesian", "hoverCompareCartesian", "toggleSpikelines"
                     ],
                 },
+            )
 
     except Exception as e:
         st.markdown(f"<div style='height:150px; display:flex; align-items:center; justify-content:center; color:#888;'>Chart error: {e}</div>", unsafe_allow_html=True)
