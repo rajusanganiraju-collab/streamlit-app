@@ -8282,9 +8282,9 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         reverse=True
     ) if not df_hist.empty else []
 
-    avail_dates = []
+    avail_dates = [today_str]
     _cur_mem_date = str(_SS.get('popup_lock_date') or today_str)[:10]
-    if all_locked_alerts:
+    if all_locked_alerts and _cur_mem_date not in avail_dates:
         avail_dates.append(_cur_mem_date)
     for d in hist_dates:
         if d not in avail_dates:
