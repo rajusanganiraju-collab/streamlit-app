@@ -25,8 +25,7 @@ jobs:
 
       - name: Run 5m Scanner Bot
         env:
-          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_CREDENTIALS }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GSHEET_NAME: ${{ secrets.GSHEET_NAME || 'Trading_DB' }}
         run: python scanner_bot.py
