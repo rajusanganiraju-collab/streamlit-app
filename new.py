@@ -8022,43 +8022,42 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
         ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} ({sig_tm_lbl}) {st_tag}"
 
-        fig.add_hrect(
-            y0=lz["z_low"], y1=lz["z_high"],
-            fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
-            line_width=0, layer="below", **rc_kw
-        )
-
+        # 🔥 Vertical line badulu exact trigger candle kinda (BUY) leda paina (SELL) Fire symbol
         _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
         if len(_pos_arr) > 0:
             sig_x = int(_pos_arr[0])
-            fig.add_vline(
-                x=sig_x, line_dash="dot", line_color=ent_col,
-                line_width=1.1, opacity=0.8, **rc_kw
-            )
-            fig.add_trace(
-                go.Scatter(
-                    x=[sig_x], y=[lz["entry"]], mode="markers",
-                    marker=dict(symbol="diamond", size=7, color=ent_col, line=dict(color="#ffffff", width=1)),
-                    showlegend=False, hoverinfo="skip"
-                ),
-                **rc_kw
-            )
+            if 0 <= sig_x < len(df_chart):
+                if lz["is_b"]:
+                    fig.add_annotation(
+                        x=sig_x, y=float(df_chart["Low"].iloc[sig_x]),
+                        text="🔥", showarrow=False,
+                        xanchor="center", yanchor="top", yshift=-9,
+                        font=dict(size=12), **rc_kw
+                    )
+                else:
+                    fig.add_annotation(
+                        x=sig_x, y=float(df_chart["High"].iloc[sig_x]),
+                        text="🔥", showarrow=False,
+                        xanchor="center", yanchor="bottom", yshift=9,
+                        font=dict(size=12), **rc_kw
+                    )
 
+        # BUY/SELL, SL & TGT mooditiki oke laaga small dotted lines (Green/Red background removed)
         fig.add_hline(
-            y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
+            y=lz["entry"], line_dash="dot", line_color=ent_col, line_width=1.1,
             annotation_text=ent_lbl, annotation_position="top left",
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
             annotation_bgcolor=ent_col, **rc_kw
         )
         fig.add_hline(
-            y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.2,
+            y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.1,
             annotation_text=f"SL ₹{lz['sl']:.1f}",
             annotation_position="bottom left" if lz["is_b"] else "top left",
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
             annotation_bgcolor="#ff6b6b", **rc_kw
         )
         fig.add_hline(
-            y=lz["tgt"], line_dash="dash", line_color="#00e676", line_width=1.2,
+            y=lz["tgt"], line_dash="dot", line_color="#00e676", line_width=1.1,
             annotation_text=f"TGT ₹{lz['tgt']:.1f}",
             annotation_position="top right" if lz["is_b"] else "bottom right",
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
@@ -9939,8 +9938,8 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
 
             fig.add_trace(go.Scatter(
                 x=x_idx, y=df_chart['Close'], mode='lines', line=dict(color='rgba(0,0,0,0)'),
-                showlegend=False, hoverinfo='text' if show_crosshair else 'skip',
-                text=hover_data, hovertemplate="%{text}<extra></extra>" if show_crosshair else None
+                showlegend=False, hoverinfo='text',
+                text=hover_data, hovertemplate="%{text}<extra></extra>"
             ), **rc)
 
             if timeframe == "Daily Chart":
@@ -10101,34 +10100,100 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 if _lz:
                     min_val = min(min_val, _lz["sl"], _lz["tgt"], _lz["z_low"])
                     max_val = max(max_val, _lz["sl"], _lz["tgt"], _lz["z_high"])
-            if show_crosshair:
-                t_step = max(1, n_bars // 4)
+            t_step = max(1, n_bars // 4)
+            _y_rng_final = [min_val - (y_padding * 1.45), max_val + (y_padding * 2.6)]
+
+            if show_vol:
                 fig.update_xaxes(
                     range=x_full_range, autorange=False,
-                    showspikes=True, spikemode='across+toaxis', spikesnap='cursor', spikethickness=1, spikedash='dash', spikecolor='#8b949e',
-                    tickvals=x_idx[::t_step], ticktext=list(x_labels[::t_step]), tickfont=dict(color='#8b949e', size=8.5),
-                    showgrid=False, zeroline=False, showticklabels=True, fixedrange=True
+                    showspikes=show_crosshair, spikemode='across+toaxis', spikesnap='cursor',
+                    spikethickness=1, spikedash='dash', spikecolor='#8b949e',
+                    showgrid=False, zeroline=False, showticklabels=False, showline=False, fixedrange=True,
+                    row=1, col=1
                 )
-                fig.update_yaxes(
-                    showspikes=True, spikemode='across+toaxis', spikesnap='cursor', spikethickness=1, spikedash='dash', spikecolor='#8b949e',
-                    showgrid=False, zeroline=False, showticklabels=True, side='right', tickfont=dict(color="#ffffff", size=9),
-                    fixedrange=True, range=[min_val - (y_padding * 1.45), max_val + (y_padding * 2.6)], **rc
+                fig.update_xaxes(
+                    range=x_full_range, autorange=False,
+                    showspikes=show_crosshair, spikemode='across+toaxis', spikesnap='cursor',
+                    spikethickness=1, spikedash='dash', spikecolor='#8b949e',
+                    tickvals=x_idx[::t_step], ticktext=list(x_labels[::t_step]),
+                    tickfont=dict(color='#8b949e', size=8.5),
+                    showgrid=False, zeroline=False, showticklabels=show_crosshair, showline=False, fixedrange=True,
+                    row=2, col=1
                 )
             else:
-                fig.update_xaxes(range=x_full_range, autorange=False, showgrid=False, zeroline=False, showticklabels=False, showline=False, fixedrange=True)
-                fig.update_yaxes(showgrid=False, zeroline=False, showticklabels=False, showline=False, fixedrange=True, range=[min_val - (y_padding * 1.45), max_val + (y_padding * 2.6)], **rc)
+                fig.update_xaxes(
+                    range=x_full_range, autorange=False,
+                    showspikes=show_crosshair, spikemode='across+toaxis', spikesnap='cursor',
+                    spikethickness=1, spikedash='dash', spikecolor='#8b949e',
+                    tickvals=x_idx[::t_step], ticktext=list(x_labels[::t_step]),
+                    tickfont=dict(color='#8b949e', size=8.5),
+                    showgrid=False, zeroline=False, showticklabels=show_crosshair, showline=False, fixedrange=True
+                )
+
+            fig.update_yaxes(
+                showspikes=show_crosshair, spikemode='across+toaxis', spikesnap='cursor',
+                spikethickness=1, spikedash='dash', spikecolor='#8b949e',
+                showgrid=False, zeroline=False, showticklabels=show_crosshair, showline=False,
+                side='right', tickfont=dict(color="#ffffff", size=9),
+                fixedrange=True, range=_y_rng_final, **rc
+            )
+
+            # ⌖ PNG Camera icon place lo X-Axis Time & Y-Axis Price ON/OFF button
+            _pt_on = {
+                "hovermode": "closest",
+                "margin.r": 42,
+                "margin.b": 18,
+                "yaxis.showticklabels": True,
+                "yaxis.showspikes": True,
+                "xaxis.showspikes": True,
+            }
+            _pt_off = {
+                "hovermode": False,
+                "margin.r": 12,
+                "margin.b": 2,
+                "yaxis.showticklabels": False,
+                "yaxis.showspikes": False,
+                "xaxis.showticklabels": False,
+                "xaxis.showspikes": False,
+            }
+            if show_vol:
+                _pt_on["xaxis2.showticklabels"] = True
+                _pt_on["xaxis2.showspikes"] = True
+                _pt_on["xaxis.showticklabels"] = False
+                _pt_off["xaxis2.showticklabels"] = False
+                _pt_off["xaxis2.showspikes"] = False
+            else:
+                _pt_on["xaxis.showticklabels"] = True
+
+            fig.update_layout(
+                updatemenus=[dict(
+                    type="buttons",
+                    direction="left",
+                    showactive=True,
+                    active=0 if show_crosshair else -1,
+                    x=1.0, xanchor="right",
+                    y=1.0, yanchor="top",
+                    pad=dict(r=26, t=1, b=0, l=0),
+                    bgcolor="#94a3b8",
+                    bordercolor="#cbd5e1",
+                    borderwidth=1,
+                    font=dict(size=8.5, color="#000000", family="monospace"),
+                    buttons=[dict(
+                        label="⌖ P/T",
+                        method="relayout",
+                        args=[_pt_on],
+                        args2=[_pt_off]
+                    )]
+                )]
+            )
 
             st.plotly_chart(
                 fig,
                 width="stretch",
                 key=f"plot_{fetch_sym}_{key_suffix}_{timeframe}_{show_vol}_{show_crosshair}",
                 config={
-                    "displayModeBar": "hover",
+                    "displayModeBar": False,
                     "displaylogo": False,
-                    "modeBarButtonsToRemove": [
-                        "zoom2d", "pan2d", "select2d", "lasso2d",
-                        "zoomIn2d", "zoomOut2d", "autoScale2d", "resetScale2d"
-                    ],
                 },
             )
 
