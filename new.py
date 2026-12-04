@@ -8081,7 +8081,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
     MAX_DAILY_ALERTS = 8
     if len(saved_locks) >= MAX_DAILY_ALERTS:
         return []
-    if now_t < dt_time(9, 20) or now_t > dt_time(13, 45):
+    if now_t < dt_time(10, 0) or now_t > dt_time(14, 0):
         return []
 
     df_u_all = df_universe.drop_duplicates(subset=['Fetch_T']).copy()
