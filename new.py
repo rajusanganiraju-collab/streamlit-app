@@ -7830,77 +7830,13 @@ def _refresh_locked_alerts_live(df_universe):
         saved_locks.values(),
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
-def apply_locked_zone_to_ai_minichart(fig, sym, side, ltp, vwap, ema10, atr_val, day_hi, day_lo, is_breakout=False):
-    """Identifies Buying/Selling Zone (VWAP + 10-EMA) & locks BUY/SELL, SL, and TGT lines for the session."""
-    today_k = now_ist().strftime("%Y-%m-%d")
-    zone_store = _SS.setdefault("ai_pred_locked_zones", {})
-    if _SS.get("ai_pred_zone_date") != today_k:
-        zone_store.clear()
-        _SS["ai_pred_zone_date"] = today_k
-
-    side_u = str(side).upper()
-    is_b = side_u in ("BUY", "BULL", "LONG", "POSITIVE")
-    lock_key = f"{sym}_{'BUY' if is_b else 'SELL'}"
-
-    atr = max(float(atr_val or 0.0), float(ltp) * 0.003)
-    vw = float(vwap or ltp)
-    em = float(ema10 or vw)
-
-    if lock_key not in zone_store:
-        if is_b:
-            z_low = round(min(vw, em) - (0.20 * atr), 2)
-            z_high = round(max(vw, em) + (0.35 * atr), 2)
-            entry_p = round(float(ltp), 2) if (is_breakout or ltp <= z_high) else round(max(vw, em), 2)
-            risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
-            sl_p = round(entry_p - risk, 2)
-            tgt_p = round(max(entry_p + (risk * 2.2), float(day_hi or 0.0)), 2)
-        else:
-            z_low = round(min(vw, em) - (0.35 * atr), 2)
-            z_high = round(max(vw, em) + (0.20 * atr), 2)
-            entry_p = round(float(ltp), 2) if (is_breakout or ltp >= z_low) else round(min(vw, em), 2)
-            risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
-            sl_p = round(entry_p + risk, 2)
-            tgt_p = round(min(entry_p - (risk * 2.2), float(day_lo or 999999.0)), 2)
-
-        zone_store[lock_key] = {
-            "is_b": is_b, "z_low": z_low, "z_high": z_high,
-            "entry": entry_p, "sl": sl_p, "tgt": tgt_p
-        }
-
-    lz = zone_store[lock_key]
-    ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
-    ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f}"
-
-    fig.add_hrect(
-        y0=lz["z_low"], y1=lz["z_high"],
-        fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
-        line_width=0, layer="below"
-    )
-    fig.add_hline(
-        y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
-        annotation_text=ent_lbl, annotation_position="top left",
-        annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor=ent_col
-    )
-    fig.add_hline(
-        y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.2,
-        annotation_text=f"SL ₹{lz['sl']:.1f}",
-        annotation_position="bottom left" if lz["is_b"] else "top left",
-        annotation_font=dict(size=8, color="#ffffff"), annotation_bgcolor="#d32f2f"
-    )
-    fig.add_hline(
-        y=lz["tgt"], line_dash="dash", line_color="#00e676", line_width=1.2,
-        annotation_text=f"TGT ₹{lz['tgt']:.1f}",
-        annotation_position="top right" if lz["is_b"] else "bottom right",
-        annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor="#00e676"
-    )
-    return fig
-
-def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None):
+def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None, rc=None):
     """Auto-extracts LTP/VWAP/10-EMA/ATR from mini-chart df, shades Buying/Selling Zone & locks BUY/SELL, SL, TGT."""
     try:
         if fig is None or df_chart is None or df_chart.empty:
-            return fig
+            return fig, None
 
+        rc_kw = rc if isinstance(rc, dict) else {}
         today_k = now_ist().strftime("%Y-%m-%d")
         zone_store = _SS.setdefault("ai_pred_locked_zones", {})
         if _SS.get("ai_pred_zone_date") != today_k:
@@ -7916,7 +7852,7 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
             _sess = (d.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
             d = d[_sess == _sess.iloc[-1]]
         if d.empty:
-            return fig
+            return fig, None
 
         ltp = float(d["Close"].iloc[-1])
         day_hi = float(d["High"].max())
@@ -7969,33 +7905,32 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
         ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f}"
 
-        # Shaded Buying / Selling Zone
         fig.add_hrect(
             y0=lz["z_low"], y1=lz["z_high"],
             fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
-            line_width=0, layer="below"
+            line_width=0, layer="below", **rc_kw
         )
-        # Locked Entry, SL & TGT Lines
         fig.add_hline(
             y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
             annotation_text=ent_lbl, annotation_position="top left",
-            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor=ent_col
+            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor=ent_col, **rc_kw
         )
         fig.add_hline(
             y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.2,
             annotation_text=f"SL ₹{lz['sl']:.1f}",
             annotation_position="bottom left" if lz["is_b"] else "top left",
-            annotation_font=dict(size=8, color="#ffffff"), annotation_bgcolor="#d32f2f"
+            annotation_font=dict(size=8, color="#ffffff"), annotation_bgcolor="#d32f2f", **rc_kw
         )
         fig.add_hline(
             y=lz["tgt"], line_dash="dash", line_color="#00e676", line_width=1.2,
             annotation_text=f"TGT ₹{lz['tgt']:.1f}",
             annotation_position="top right" if lz["is_b"] else "bottom right",
-            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor="#00e676"
+            annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor="#00e676", **rc_kw
         )
-        return fig
+        return fig, lz
     except Exception:
-        return fig
+        return fig, None
+
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
     """Restored High-Profit Live Scanner + Rolling 10EMA-Trend + Instant Mobile Telegram Alerts."""
     if df_universe is None or df_universe.empty:
@@ -8747,11 +8682,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 legend=dict(orientation="h", y=-0.08, x=0, font=dict(size=9.5, color="#c9d1d9")),
                 annotations=[dict(text=f"<b>{win_rate:.0f}%</b><br>Win Rate", x=0.5, y=0.5, showarrow=False, font=dict(size=12, color="#e6edf3"))]
             )
-            fig = apply_locked_zone_to_ai_minichart(
-    fig, sym=sym, side=side, ltp=ltp, vwap=vwap, ema10=ema10,
-    atr_val=atr_5m, day_hi=hi, day_lo=lo,
-    is_breakout=any(k in str(strat_name) for k in ("BO", "ORB", "Gap", "Dump"))
-)
+           
             st.plotly_chart(fig_out, use_container_width=True, key=f"al_out_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
         # CHART 3: Strategy-Wise Net P&L (Cleaned Labels + Trade Count & Win Rate)
@@ -10010,6 +9941,29 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         min_val = min(min_val, _lvl_p)
                         max_val = max(max_val, _lvl_p)
 
+            elif (
+                timeframe == "Intraday (5m)"
+                and fetch_sym != "^VWAP_BS"
+                and key_suffix in ("main_buy", "main_sell", "pin", "search")
+                and "AI Predictions" in str(_UI.get("watchlist_mode", ""))
+            ):
+                _ai_side = (
+                    "SELL"
+                    if (key_suffix == "main_sell" or any(k in str(_si or "") for k in ("🔴", "🔻", "SELL", "DOWN", "🩸")))
+                    else ("BUY" if (key_suffix == "main_buy" or any(k in str(_si or "") for k in ("🟢", "▲", "BUY", "UP", "🚀"))) else ("BUY" if pct_val >= 0 else "SELL"))
+                )
+                fig, _lz = apply_locked_zone_to_ai_minichart(
+                    fig,
+                    df_chart=df_chart,
+                    sym=display_sym,
+                    side=_ai_side,
+                    strat_name=str(_si or ""),
+                    row=row,
+                    rc=rc,
+                )
+                if _lz:
+                    min_val = min(min_val, _lz["sl"], _lz["tgt"], _lz["z_low"])
+                    max_val = max(max_val, _lz["sl"], _lz["tgt"], _lz["z_high"])
             if show_crosshair:
                 t_step = max(1, n_bars // 4)
                 fig.update_xaxes(
