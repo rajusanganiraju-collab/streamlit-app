@@ -7266,9 +7266,13 @@ st.markdown("""
         padding: 0px !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar {
-    /* ⌖ Price/Time Icon: White box remove chesi Fullscreen (⛶) icon laage hover lo clean ga kanipinchela */
-    div[data-testid="stPlotlyChart"] g.updatemenu-container,
-    div[data-testid="stPlotlyChart"] g.updatemenu-button {
+        top: 2px !important;
+        right: 30px !important;
+        z-index: 105 !important;
+        background: transparent !important;
+    }
+    /* ⌖ Price/Time Icon: White box completely removed, matches Fullscreen (⛶) hover look */
+    .js-plotly-plot g.updatemenu-button {
         opacity: 0 !important;
         transform: scale(0.84) !important;
         transform-box: fill-box !important;
@@ -7276,27 +7280,27 @@ st.markdown("""
         transition: opacity 0.15s ease !important;
         cursor: pointer !important;
     }
-    div[data-testid="stPlotlyChart"]:hover g.updatemenu-container,
     div[data-testid="stPlotlyChart"]:hover g.updatemenu-button,
-    div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-container,
+    .js-plotly-plot:hover g.updatemenu-button,
     div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-button {
         opacity: 1 !important;
     }
-    div[data-testid="stPlotlyChart"] g.updatemenu-button rect,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button rect {
+    .js-plotly-plot g.updatemenu-button rect,
+    .js-plotly-plot g.updatemenu-button rect.updatemenu-item-rect {
         fill: transparent !important;
+        fill-opacity: 0 !important;
         stroke: none !important;
         stroke-width: 0 !important;
         rx: 6px !important;
         ry: 6px !important;
     }
-    div[data-testid="stPlotlyChart"] g.updatemenu-button:hover rect,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover rect {
-        fill: rgba(255, 255, 255, 0.10) !important;
+    .js-plotly-plot g.updatemenu-button:hover rect,
+    .js-plotly-plot g.updatemenu-button:hover rect.updatemenu-item-rect {
+        fill: rgba(255, 255, 255, 0.12) !important;
+        fill-opacity: 1 !important;
         stroke: none !important;
     }
-    div[data-testid="stPlotlyChart"] g.updatemenu-button:hover text,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover text {
+    .js-plotly-plot g.updatemenu-button:hover text {
         fill: #ffffff !important;
     }
     /* 🔥 Full Screen (⛶) nokkinappudu MATRAME Mini-Chart peddaga (88vh) kanipinchela */
