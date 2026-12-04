@@ -7265,18 +7265,23 @@ st.markdown("""
         border-radius: 4px !important;
         padding: 0px !important;
     }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar {
-        top: 2px !important;
-        right: 30px !important;
-        z-index: 105 !important;
-        background: transparent !important;
+    /* Empty Plotly modebar hide cheyadam (⌖ icon ni block cheyakunda; Streamlit Fullscreen ⛶ normal ga pani chestundi) */
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar,
+    div[data-testid="stFullScreenFrame"] .js-plotly-plot .plotly .modebar {
+        display: none !important;
     }
-    /* ⌖ Price/Time Icon: Top-Right Fullscreen (⛶) pakkane untundi — Pin checkbox meedaki raadu */
+    /* ⌖ Price/Time Icon: Card leda Fullscreen icon ekkada hover chesina ⛶ pakkane clean ga kanipistundi */
+    .js-plotly-plot g.updatemenu-container {
+        opacity: 1 !important;
+    }
     .js-plotly-plot g.updatemenu-button {
         opacity: 0 !important;
         transition: opacity 0.15s ease !important;
         cursor: pointer !important;
+        pointer-events: all !important;
     }
+    div[data-testid="stElementContainer"]:hover g.updatemenu-button,
+    div[data-testid="stFullScreenFrame"]:hover g.updatemenu-button,
     div[data-testid="stPlotlyChart"]:hover g.updatemenu-button,
     .js-plotly-plot:hover g.updatemenu-button,
     div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-button {
@@ -7293,7 +7298,7 @@ st.markdown("""
     }
     .js-plotly-plot g.updatemenu-button:hover rect,
     .js-plotly-plot g.updatemenu-button:hover rect.updatemenu-item-rect {
-        fill: rgba(255, 255, 255, 0.12) !important;
+        fill: rgba(255, 255, 255, 0.14) !important;
         fill-opacity: 1 !important;
         stroke: none !important;
     }
@@ -10178,7 +10183,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "xaxis.showspikes": True,
                 "updatemenus[0].bgcolor": "rgba(0, 191, 255, 0.22)",
                 "updatemenus[0].font.color": "#00BFFF",
-                "updatemenus[0].pad.r": 6,
+                "updatemenus[0].pad.r": 2,
             }
             _pt_off = {
                 "hovermode": False,
@@ -10190,7 +10195,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 "xaxis.showspikes": False,
                 "updatemenus[0].bgcolor": "rgba(0, 0, 0, 0)",
                 "updatemenus[0].font.color": "#94a3b8",
-                "updatemenus[0].pad.r": 36,
+                "updatemenus[0].pad.r": 26,
             }
             if show_vol:
                 _pt_on["xaxis2.showticklabels"] = True
@@ -10210,7 +10215,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     showactive=False,
                     x=1.0, xanchor="right",
                     y=1.0, yanchor="top",
-                    pad=dict(r=6 if show_crosshair else 36, t=2, b=0, l=0),
+                    pad=dict(r=2 if show_crosshair else 26, t=1, b=0, l=0),
                     bgcolor="rgba(0, 191, 255, 0.22)" if show_crosshair else "rgba(0, 0, 0, 0)",
                     borderwidth=0,
                     font=dict(
