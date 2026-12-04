@@ -7266,29 +7266,38 @@ st.markdown("""
         padding: 0px !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar {
-    /* ⌖ Price/Time Icon: Fullscreen icon laage hover chesinappude round icon ga kanipistundi */
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button {
+    /* ⌖ Price/Time Icon: White box remove chesi Fullscreen (⛶) icon laage hover lo clean ga kanipinchela */
+    div[data-testid="stPlotlyChart"] g.updatemenu-container,
+    div[data-testid="stPlotlyChart"] g.updatemenu-button {
         opacity: 0 !important;
-        transform: scale(0.82) !important;
+        transform: scale(0.84) !important;
         transform-box: fill-box !important;
         transform-origin: top right !important;
         transition: opacity 0.15s ease !important;
         cursor: pointer !important;
     }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot:hover g.updatemenu-button,
-    div[data-testid="stFullScreenFrame"] .js-plotly-plot:hover g.updatemenu-button,
+    div[data-testid="stPlotlyChart"]:hover g.updatemenu-container,
+    div[data-testid="stPlotlyChart"]:hover g.updatemenu-button,
+    div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-container,
     div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-button {
         opacity: 1 !important;
     }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button rect.updatemenu-item-rect,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button rect.updatemenu-item-rect {
-        rx: 14px !important;
-        ry: 14px !important;
+    div[data-testid="stPlotlyChart"] g.updatemenu-button rect,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button rect {
+        fill: transparent !important;
+        stroke: none !important;
+        stroke-width: 0 !important;
+        rx: 6px !important;
+        ry: 6px !important;
     }
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) g.updatemenu-button:hover rect.updatemenu-item-rect,
-    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover rect.updatemenu-item-rect {
-        fill: rgba(255, 255, 255, 0.12) !important;
+    div[data-testid="stPlotlyChart"] g.updatemenu-button:hover rect,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover rect {
+        fill: rgba(255, 255, 255, 0.10) !important;
+        stroke: none !important;
+    }
+    div[data-testid="stPlotlyChart"] g.updatemenu-button:hover text,
+    div[data-testid="stFullScreenFrame"] g.updatemenu-button:hover text {
+        fill: #ffffff !important;
     }
     /* 🔥 Full Screen (⛶) nokkinappudu MATRAME Mini-Chart peddaga (88vh) kanipinchela */
     div[data-testid="stFullScreenFrame"]:fullscreen div[data-testid="stPlotlyChart"],
@@ -8039,7 +8048,7 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 if moved_pct >= 0.008:
                     st_tag = "⚠️FAR"
 
-        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} ({sig_tm_lbl}) {st_tag}"
+        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} {st_tag}"
 
         # Exact trigger candle daggara dim light-color vertical line (candles venuka subtle ga kanipistundi)
         _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
