@@ -7876,7 +7876,8 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
     min_buy_move = max(1.0, nifty_day_c * 1.25) if nifty_day_c > 0 else 1.0
     min_sell_move = min(-1.0, nifty_day_c * 1.25) if nifty_day_c < 0 else -1.0
 
-    df_u = df_u_all[(df_u_all['Day_C'].abs() >= 1.0) & (df_u_all['VolX'] >= 1.8)].copy()
+    min_vol_x = 1.8 if now_t <= dt_time(10, 45) else 1.35
+    df_u = df_u_all[(df_u_all['Day_C'].abs() >= 1.0) & (df_u_all['VolX'] >= min_vol_x)].copy()
     if df_u.empty:
         return []
 
@@ -8050,7 +8051,8 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 6
                 has_breakout = True
 
-        if not is_lunch_chop:
+        strong_trend_day = (_buy_ratio >= 0.70) or (_buy_ratio <= 0.30)
+        if (not is_lunch_chop) or strong_trend_day:
             prev_rng = (prev_h - prev_l) / max(prev_l, 1.0)
             if prev_rng <= 0.025 or bool(row.get('Narrow_CPR', False)):
                 if (is_b and ltp > op) or (is_s and ltp < op):
