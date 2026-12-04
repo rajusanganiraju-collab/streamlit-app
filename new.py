@@ -6815,21 +6815,7 @@ st.markdown("""
         }
     }
 
-        /* 2. Full-Screen Mobile View (After clicking Hide 20% / ▶ HIDE): 3 Charts per row */
-        div[data-testid="stColumn"][style*="100%"] div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board),
-        body.hide-right-20 div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) {
-            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-            gap: 3px !important;
-        }
-
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div div[data-testid="stElementContainer"]:has(div[data-testid="stCheckbox"]) {
-            transform: scale(0.82);
-            transform-origin: top left;
-            top: 4px !important;
-            left: 3px !important;
-        }
-    }
-
+        
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div {
         background-color: #0b0e14 !important;
         border: 1px solid #161b22 !important;
