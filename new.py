@@ -7831,13 +7831,13 @@ def _refresh_locked_alerts_live(df_universe):
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
 def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None, rc=None):
-    """Auto-extracts LTP/VWAP/10-EMA/ATR from mini-chart df, shades Buying/Selling Zone & locks BUY/SELL, SL, TGT."""
+    """Finds exact 5m signal candle & time, shades Buying/Selling Zone, marks trigger candle, and locks BUY/SELL, SL, TGT."""
     try:
         if fig is None or df_chart is None or df_chart.empty:
             return fig, None
 
         rc_kw = rc if isinstance(rc, dict) else {}
-        today_k = now_ist().strftime("%Y-%m-%d")
+        today_k = now_ist().strftime("%Y-%m-%d") + "_v2"
         zone_store = _SS.setdefault("ai_pred_locked_zones", {})
         if _SS.get("ai_pred_zone_date") != today_k:
             zone_store.clear()
@@ -7854,62 +7854,142 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         if d.empty:
             return fig, None
 
-        ltp = float(d["Close"].iloc[-1])
-        day_hi = float(d["High"].max())
-        day_lo = float(d["Low"].min())
-
-        if "VWAP" in d.columns and pd.notna(d["VWAP"].iloc[-1]) and float(d["VWAP"].iloc[-1]) > 0:
-            vw = float(d["VWAP"].iloc[-1])
-        elif row is not None and float(row.get("VWAP", 0) or 0) > 0:
-            vw = float(row.get("VWAP"))
+        n_d = len(d)
+        if "VWAP" in d.columns and d["VWAP"].notna().any():
+            vwap_s = d["VWAP"].ffill().bfill()
         else:
             tp = (d["High"] + d["Low"] + d["Close"]) / 3.0
-            v_sum = float(d["Volume"].sum()) if "Volume" in d.columns else 0.0
-            vw = float((tp * d["Volume"]).sum() / v_sum) if v_sum > 0 else ltp
+            if "Volume" in d.columns and float(d["Volume"].sum()) > 0:
+                vwap_s = ((tp * d["Volume"]).cumsum() / d["Volume"].cumsum().replace(0, np.nan)).fillna(tp)
+            else:
+                vwap_s = tp.expanding().mean()
 
-        if "EMA_10" in d.columns and pd.notna(d["EMA_10"].iloc[-1]) and float(d["EMA_10"].iloc[-1]) > 0:
-            em = float(d["EMA_10"].iloc[-1])
+        ema10_s = d["EMA_10"].ffill().bfill() if ("EMA_10" in d.columns and d["EMA_10"].notna().any()) else d["Close"].ewm(span=10, adjust=False).mean()
+        if "ATR_13" in d.columns and d["ATR_13"].notna().any():
+            atr_s = d["ATR_13"].ffill().bfill()
         else:
-            em = float(d["Close"].ewm(span=10, adjust=False).mean().iloc[-1])
+            atr_s = (d["High"] - d["Low"]).rolling(10, min_periods=1).mean()
 
-        if "ATR_13" in d.columns and pd.notna(d["ATR_13"].iloc[-1]) and float(d["ATR_13"].iloc[-1]) > 0:
-            atr = float(d["ATR_13"].iloc[-1])
-        else:
-            atr = float((d["High"] - d["Low"]).tail(10).mean())
-        atr = max(atr, ltp * 0.003)
-
-        is_breakout = any(k in str(strat_name).upper() for k in ("BO", "ORB", "GAP", "DUMP", "BREAK", "10EMA"))
+        vol_s = d["Volume"].fillna(0.0) if "Volume" in d.columns else pd.Series(0.0, index=d.index)
+        vol_sma = vol_s.rolling(12, min_periods=1).mean()
+        strat_u = str(strat_name).upper()
 
         if lock_key not in zone_store:
+            sig_idx = n_d - 1
+
+            # 1. Exact Candle Detection based on Strategy
+            if "CVD" in strat_u:
+                bf, sf = _detect_5m_cvd_flips(d)
+                flips = bf if is_b else sf
+                valid_f = [
+                    i for i in flips
+                    if (is_b and float(d["Close"].iloc[i]) >= float(vwap_s.iloc[i]))
+                    or ((not is_b) and float(d["Close"].iloc[i]) <= float(vwap_s.iloc[i]))
+                ]
+                if valid_f:
+                    sig_idx = valid_f[-1]
+                elif flips:
+                    sig_idx = flips[-1]
+
+            elif ("ORB" in strat_u or "1-HR" in strat_u) and n_d > 12:
+                orb_h = float(d["High"].iloc[:12].max())
+                orb_l = float(d["Low"].iloc[:12].min())
+                for i in range(12, n_d):
+                    c_i = float(d["Close"].iloc[i])
+                    if (is_b and c_i > orb_h) or ((not is_b) and c_i < orb_l):
+                        sig_idx = i
+                        break
+
+            elif any(k in strat_u for k in ("DIP", "BOUNCE", "REJECT")):
+                for i in range(n_d - 1, 0, -1):
+                    vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
+                    if is_b and float(d["Low"].iloc[i]) <= max(vw_i, em_i) * 1.004 and float(d["Close"].iloc[i]) > em_i and float(d["Close"].iloc[i]) >= float(d["Open"].iloc[i]):
+                        sig_idx = i
+                        break
+                    elif (not is_b) and float(d["High"].iloc[i]) >= min(vw_i, em_i) * 0.996 and float(d["Close"].iloc[i]) < em_i and float(d["Close"].iloc[i]) <= float(d["Open"].iloc[i]):
+                        sig_idx = i
+                        break
+
+            else:
+                # Start of current uninterrupted trend above/below VWAP & 10-EMA
+                cond = (d["Close"] >= vwap_s) & (d["Close"] >= ema10_s) if is_b else (d["Close"] <= vwap_s) & (d["Close"] <= ema10_s)
+                run_start = n_d - 1
+                while run_start > 0 and bool(cond.iloc[run_start - 1]):
+                    run_start -= 1
+                if run_start == 0 and n_d > 1:
+                    # Trending from 9:15 AM -> pick first high-volume confirmation candle (9:20 AM+)
+                    sig_idx = 1
+                    for i in range(1, min(n_d, 15)):
+                        c_ok = (float(d["Close"].iloc[i]) > float(d["Open"].iloc[i])) if is_b else (float(d["Close"].iloc[i]) < float(d["Open"].iloc[i]))
+                        if c_ok and float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.2:
+                            sig_idx = i
+                            break
+                else:
+                    sig_idx = run_start
+
+            sig_idx = max(0, min(n_d - 1, int(sig_idx)))
+            sig_ts = d.index[sig_idx]
+            sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p") if isinstance(d.index, pd.DatetimeIndex) else now_ist().strftime("%I:%M %p")
+
+            ltp_sig = float(d["Close"].iloc[sig_idx])
+            vw = float(vwap_s.iloc[sig_idx]) if float(vwap_s.iloc[sig_idx]) > 0 else ltp_sig
+            em = float(ema10_s.iloc[sig_idx]) if float(ema10_s.iloc[sig_idx]) > 0 else vw
+            atr = max(float(atr_s.iloc[sig_idx]), ltp_sig * 0.003)
+            hi_till = float(d["High"].iloc[:sig_idx + 1].max())
+            lo_till = float(d["Low"].iloc[:sig_idx + 1].min())
+            is_breakout = any(k in strat_u for k in ("BO", "ORB", "GAP", "DUMP", "BREAK", "10EMA", "TREND", "CVD"))
+
             if is_b:
                 z_low = round(min(vw, em) - (0.20 * atr), 2)
                 z_high = round(max(vw, em) + (0.35 * atr), 2)
-                entry_p = round(ltp, 2) if (is_breakout or ltp <= z_high) else round(max(vw, em), 2)
+                entry_p = round(ltp_sig, 2) if (is_breakout or ltp_sig <= z_high) else round(max(vw, em), 2)
                 risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
                 sl_p = round(entry_p - risk, 2)
-                tgt_p = round(max(entry_p + (risk * 2.2), day_hi), 2)
+                tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
             else:
                 z_low = round(min(vw, em) - (0.35 * atr), 2)
                 z_high = round(max(vw, em) + (0.20 * atr), 2)
-                entry_p = round(ltp, 2) if (is_breakout or ltp >= z_low) else round(min(vw, em), 2)
+                entry_p = round(ltp_sig, 2) if (is_breakout or ltp_sig >= z_low) else round(min(vw, em), 2)
                 risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
                 sl_p = round(entry_p + risk, 2)
-                tgt_p = round(min(entry_p - (risk * 2.2), day_lo), 2)
+                tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
 
             zone_store[lock_key] = {
                 "is_b": is_b, "z_low": z_low, "z_high": z_high,
-                "entry": entry_p, "sl": sl_p, "tgt": tgt_p
+                "entry": entry_p, "sl": sl_p, "tgt": tgt_p,
+                "sig_ts": sig_ts, "sig_time": sig_time
             }
 
         lz = zone_store[lock_key]
         ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
-        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f}"
+        sig_tm_lbl = lz.get("sig_time", "")
+        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} ({sig_tm_lbl})"
 
+        # 1. Shaded Buying / Selling Zone
         fig.add_hrect(
             y0=lz["z_low"], y1=lz["z_high"],
             fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
             line_width=0, layer="below", **rc_kw
         )
+
+        # 2. Exact Trigger Candle Vertical Line + Diamond Marker
+        _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
+        if len(_pos_arr) > 0:
+            sig_x = int(_pos_arr[0])
+            fig.add_vline(
+                x=sig_x, line_dash="dot", line_color=ent_col,
+                line_width=1.1, opacity=0.8, **rc_kw
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=[sig_x], y=[lz["entry"]], mode="markers",
+                    marker=dict(symbol="diamond", size=7, color=ent_col, line=dict(color="#ffffff", width=1)),
+                    showlegend=False, hoverinfo="skip"
+                ),
+                **rc_kw
+            )
+
+        # 3. Locked Entry (with Time), SL & TGT Lines
         fig.add_hline(
             y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
             annotation_text=ent_lbl, annotation_position="top left",
