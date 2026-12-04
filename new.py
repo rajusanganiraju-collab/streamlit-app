@@ -7544,7 +7544,7 @@ def load_5m_alerts_history():
 
 
 def _sync_today_alerts_to_sheet(today_date, saved_locks, force=False):
-    """Safely merges today's locked 5m alerts with live Google Sheet rows so scanner_bot.py updates are never overwritten."""
+    """Safely merges today's locked 5m alerts with live Google Sheet rows so scanner_bot.py updates are not overwritten."""
     if not saved_locks:
         return
     try:
@@ -7613,7 +7613,10 @@ def _sync_today_alerts_to_sheet(today_date, saved_locks, force=False):
                 merged_today[sym_u] = row_obj
 
         final_rows = [cols] + other_rows + [[merged_today[s].get(c, "") for c in cols] for s in merged_today]
-        ws.update("A1", final_rows, value_input_option="USER_ENTERED")
+        try:
+            ws.update(range_name="A1", values=final_rows, value_input_option="USER_ENTERED")
+        except TypeError:
+            ws.update("A1", final_rows, value_input_option="USER_ENTERED")
         if vals and len(vals) > len(final_rows):
             ws.batch_clear([f"A{len(final_rows) + 1}:L{len(vals)}"])
         load_5m_alerts_history.clear()
@@ -7830,7 +7833,7 @@ def _refresh_locked_alerts_live(df_universe):
 
 
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
-    """3-Engine Live A+ Scanner: Direct Breakouts + Rolling 10-Bar 10-EMA Trends + Fib A->B->C Split Pullbacks."""
+    """Restored High-Profit Live Scanner + Rolling 10EMA-Trend + Instant Mobile Telegram Alerts."""
     if df_universe is None or df_universe.empty:
         return []
 
@@ -7865,18 +7868,19 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
 
     _univ_set = set(NIFTY_50).union(set(FNO_STOCKS))
     _df_m_chk = df_u_all[df_u_all['T'].isin(_univ_set)]
+    _buy_ratio = 0.50
     allow_buy, allow_sell = True, True
     if not _df_m_chk.empty:
         _buy_ratio = float((_df_m_chk['P'] > _df_m_chk['VWAP']).sum()) / float(len(_df_m_chk))
-        if _buy_ratio >= 0.60:
+        if _buy_ratio >= 0.58:
             allow_sell = False
-        elif _buy_ratio <= 0.40:
+        elif _buy_ratio <= 0.42:
             allow_buy = False
 
     min_buy_move = max(1.0, nifty_day_c * 1.25) if nifty_day_c > 0 else 1.0
     min_sell_move = min(-1.0, nifty_day_c * 1.25) if nifty_day_c < 0 else -1.0
-
     min_vol_x = 1.8 if now_t <= dt_time(10, 45) else 1.35
+
     df_u = df_u_all[(df_u_all['Day_C'].abs() >= 1.0) & (df_u_all['VolX'] >= min_vol_x)].copy()
     if df_u.empty:
         return []
@@ -7890,8 +7894,9 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         for item in sniper_cached_res.get(side_k, []):
             sniper_map[item['sym']] = item
 
-    is_morning_session = (now_t <= dt_time(10, 45))
+    is_morning_session = (now_t <= dt_time(11, 30))
     is_lunch_chop = (dt_time(11, 30) <= now_t <= dt_time(13, 15))
+    strong_trend_day = (_buy_ratio >= 0.65) or (_buy_ratio <= 0.35)
 
     all_ranked = []
     for _, row in df_u.iterrows():
@@ -7919,19 +7924,18 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
 
         if 'Volume' in td_5m.columns:
             _v_avg12 = float(td_5m['Volume'].tail(12).mean())
-            if _v_avg12 <= 0 or float(td_5m['Volume'].iloc[-1]) < (_v_avg12 * 1.2):
+            if _v_avg12 <= 0 or float(td_5m['Volume'].iloc[-1]) < (_v_avg12 * 1.15):
                 continue
 
         _ema_s = td_5m['EMA_10'] if 'EMA_10' in td_5m.columns else td_5m['Close'].ewm(span=10, adjust=False).mean()
         _e_now = float(_ema_s.iloc[-1])
         _e_prev3 = float(_ema_s.iloc[-4]) if len(_ema_s) >= 4 else float(_ema_s.iloc[0])
         _e_slope_pct = ((_e_now - _e_prev3) / _e_prev3 * 100.0) if _e_prev3 > 0 else 0.0
-        if (is_b and _e_slope_pct < 0.08) or (is_s and _e_slope_pct > -0.08):
+        if (is_b and _e_slope_pct < 0.06) or (is_s and _e_slope_pct > -0.06):
             continue
 
         atr_5m = float(td_5m['ATR_13'].iloc[-1]) if ('ATR_13' in td_5m.columns and pd.notna(td_5m['ATR_13'].iloc[-1])) else float((td_5m['High'] - td_5m['Low']).tail(10).mean())
         atr_5m = max(atr_5m, ltp * 0.0025)
-        atr_1d = float(row.get('ATR', ltp * 0.02) or (ltp * 0.02))
 
         side = "BUY" if is_b else "SELL"
         matched_strats = []
@@ -7939,7 +7943,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         has_breakout = False
         has_pullback = False
 
-        # Engine 1: One-Sided 10-EMA Hug Trend (Rolling last-10-bar window, min 3 bars)
+        # 1. One-Sided 10-EMA Hug Trend (Rolling last-10-bar window)
         _vw_s = td_5m['VWAP'] if 'VWAP' in td_5m.columns else pd.Series(vwap, index=td_5m.index)
         _rec_b = td_5m.tail(10)
         _rec_vw = _vw_s.tail(10)
@@ -7957,69 +7961,14 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             bonus_prob += 7
             has_breakout = True
 
-        # Engine 3: A -> B -> C Fibonacci Retracement + ATR Volatility Wave (needs >= 5 bars)
-        fib_wave = None
-        if len(td_5m) >= 5:
-            _lows = td_5m["Low"].values.astype(float)
-            _highs = td_5m["High"].values.astype(float)
-            if is_b:
-                _ia = int(np.argmin(_lows[:-2]))
-                if _ia < len(td_5m) - 2:
-                    _pa = float(_lows[_ia])
-                    _ib = _ia + 1 + int(np.argmax(_highs[_ia + 1 : -1]))
-                    _pb = float(_highs[_ib])
-                    _imp = _pb - _pa
-                    _pbl, _pbh = _lows[_ib + 1 :], _highs[_ib + 1 :]
-                    if len(_pbl) > 0 and _imp >= max(atr_5m * 2.5, _pa * 0.012) and _imp <= (atr_1d * 1.35) and float(np.mean(_pbh - _pbl)) <= (atr_5m * 1.25):
-                        _clow = float(np.min(_pbl))
-                        _ret = (_pb - _clow) / _imp
-                        _f382, _f500, _f618 = round(_pb - 0.382 * _imp, 2), round(_pb - 0.500 * _imp, 2), round(_pb - 0.618 * _imp, 2)
-                        if (0.30 <= _ret <= 0.65) and ltp >= _f618 and any(abs(ltp - lv) <= (atr_5m * 0.90) for lv in (_f382, _f500, vwap, ema10)):
-                            _avg_e = round((_f382 + _f500) / 2.0, 2)
-                            fib_wave = {
-                                "e1": _f382, "e2": _f500, "avg": _avg_e,
-                                "act_e": _avg_e if _clow <= _f500 else _f382,
-                                "sl": round(_pb - 0.786 * _imp - (0.15 * atr_5m), 2),
-                                "t1": round(_f500 + 1.000 * _imp, 2),
-                                "t2": round(_f500 + 1.618 * _imp, 2),
-                                "trig": bool(_clow <= _f382),
-                                "mult": round(_imp / atr_5m, 1)
-                            }
-            else:
-                _ia = int(np.argmax(_highs[:-2]))
-                if _ia < len(td_5m) - 2:
-                    _pa = float(_highs[_ia])
-                    _ib = _ia + 1 + int(np.argmin(_lows[_ia + 1 : -1]))
-                    _pb = float(_lows[_ib])
-                    _imp = _pa - _pb
-                    _pbh, _pbl = _highs[_ib + 1 :], _lows[_ib + 1 :]
-                    if len(_pbh) > 0 and _imp >= max(atr_5m * 2.5, _pa * 0.012) and _imp <= (atr_1d * 1.35) and float(np.mean(_pbh - _pbl)) <= (atr_5m * 1.25):
-                        _chi = float(np.max(_pbh))
-                        _ret = (_chi - _pb) / _imp
-                        _f382, _f500, _f618 = round(_pb + 0.382 * _imp, 2), round(_pb + 0.500 * _imp, 2), round(_pb + 0.618 * _imp, 2)
-                        if (0.30 <= _ret <= 0.65) and ltp <= _f618 and any(abs(ltp - lv) <= (atr_5m * 0.90) for lv in (_f382, _f500, vwap, ema10)):
-                            _avg_e = round((_f382 + _f500) / 2.0, 2)
-                            fib_wave = {
-                                "e1": _f382, "e2": _f500, "avg": _avg_e,
-                                "act_e": _avg_e if _chi >= _f500 else _f382,
-                                "sl": round(_pb + 0.786 * _imp + (0.15 * atr_5m), 2),
-                                "t1": round(_f500 - 1.000 * _imp, 2),
-                                "t2": round(_f500 - 1.618 * _imp, 2),
-                                "trig": bool(_chi >= _f382),
-                                "mult": round(_imp / atr_5m, 1)
-                            }
-
-        if fib_wave is not None:
-            matched_strats.append(f"📐Fib-ABC({fib_wave['mult']}x)")
-            bonus_prob += 7
-            has_pullback = True
-
+        # 2. Order-Flow Sniper
         if ft in sniper_map:
             sn = sniper_map[ft]
             if (sn['side'] == 'buy' and is_b) or (sn['side'] == 'sell' and is_s):
                 matched_strats.append(f"🎯Sniper({sn['score']}%)")
                 bonus_prob += 8
 
+        # 3. 5m CVD Flip
         b_flips, s_flips = _detect_5m_cvd_flips(td_5m)
         if is_b and b_flips and (len(td_5m) - b_flips[-1]) <= 3:
             matched_strats.append("🔬CVD-Flip BUY")
@@ -8030,6 +7979,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             bonus_prob += 7
             has_pullback = True
 
+        # 4. VWAP Cross
         rec6 = td_5m.tail(6)
         if len(rec6) >= 3 and 'VWAP' in rec6.columns:
             if is_b and (rec6['Low'].iloc[:-1] <= rec6['VWAP'].iloc[:-1]).any():
@@ -8041,6 +7991,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 5
                 has_pullback = True
 
+        # 5. 1-Hr ORB (Active till 11:30 AM)
         if is_morning_session and abs(day_c) >= 1.2:
             if is_b and ltp > op and (op - lo) <= (ltp * 0.006):
                 matched_strats.append("🔥1Hr-ORB")
@@ -8051,7 +8002,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 6
                 has_breakout = True
 
-        strong_trend_day = (_buy_ratio >= 0.70) or (_buy_ratio <= 0.30)
+        # 6. NR7 Breakout
         if (not is_lunch_chop) or strong_trend_day:
             prev_rng = (prev_h - prev_l) / max(prev_l, 1.0)
             if prev_rng <= 0.025 or bool(row.get('Narrow_CPR', False)):
@@ -8060,13 +8011,15 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                     bonus_prob += 5
                     has_breakout = True
 
+        # 7. Gap & Go (SELL-side only)
         if is_morning_session and abs(day_c) >= 1.2:
             if is_s and (hi - op) <= (ltp * 0.003):
                 matched_strats.append("🩸Gap&Go")
                 bonus_prob += 7
                 has_breakout = True
 
-        if not is_lunch_chop:
+        # 8. PDH / PDL Breakout (All-day on strong trend days)
+        if (not is_lunch_chop) or strong_trend_day:
             if is_b and ltp > prev_h:
                 matched_strats.append("💥PDH-BO")
                 bonus_prob += 6
@@ -8074,11 +8027,12 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             elif is_s and ltp < prev_l:
                 _lb = td_5m.iloc[-1]
                 _lb_rng = max(0.01, float(_lb['High'] - _lb['Low']))
-                if (ltp <= vwap * 0.997) and (float(_lb['High']) <= vwap * 1.001) and (((float(_lb['High']) - float(_lb['Close'])) / _lb_rng) >= 0.60):
+                if (ltp <= vwap * 0.997) and (float(_lb['High']) <= vwap * 1.001) and (((float(_lb['High']) - float(_lb['Close'])) / _lb_rng) >= 0.58):
                     matched_strats.append("🩸PDL-BO")
                     bonus_prob += 6
                     has_breakout = True
 
+        # 9. Dip-Bounce / Rally-Reject
         if is_b:
             day_pb = ((hi - ltp) / max(hi, 1.0)) * 100.0
             if 0.6 <= day_pb <= 3.5 and (lo <= vwap * 1.005 or lo <= ema10 * 1.005):
@@ -8092,29 +8046,16 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 5
                 has_pullback = True
 
-        # Profit-Weighted Strategy Scoring (Tier-1: +6, Tier-2: +5, Tier-3 Helpers: +2)
-        strat_pts = 0
-        has_core_engine = False
-        for s_tag in matched:
-            if any(k in s_tag for k in ("1Hr-ORB", "PDH-BO", "NR7-BO", "10EMA-Trend")):
-                strat_pts += 6
-                has_core_engine = True
-            elif any(k in s_tag for k in ("Sniper", "CVD-Flip", "Fib-ABC")):
-                strat_pts += 5
-                has_core_engine = True
-            else:
-                strat_pts += 2
-
-        if not has_core_engine:
-            continue
         if now_t < dt_time(9, 30):
-            if strat_pts < 12 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
+            if len(matched_strats) < 3 or not (any("Sniper" in s for s in matched_strats) and any("VWAP-Cross" in s for s in matched_strats)):
                 continue
-        elif strat_pts < 9:
+        elif len(matched_strats) < 2:
             continue
 
-        prob = min(99, int(81 + strat_pts + min(6, vol_x)))
-        if prob < 90:
+        pwr_score = 16.0 + (abs(day_c) * 3.0) + (min(vol_x, 5.0) * 2.4)
+        order_flow_p = bull_p if is_b else bear_p
+        raw_prob = int(min(99, round(58 + (pwr_score * 0.60) + bonus_prob + (4 if order_flow_p >= 75 else 0))))
+        if raw_prob < 90:
             continue
 
         if sym in saved_locks:
@@ -8129,69 +8070,57 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         recent_bars = td_5m.iloc[-6:-1] if len(td_5m) >= 6 else td_5m.iloc[:-1]
         prev_swing_low = float(recent_bars['Low'].min()) if not recent_bars.empty else float(td_5m['Low'].iloc[-1])
         prev_swing_high = float(recent_bars['High'].max()) if not recent_bars.empty else float(td_5m['High'].iloc[-1])
-        imp_bars = td_5m.tail(12)
-        imp_hi, imp_lo = float(imp_bars['High'].max()), float(imp_bars['Low'].min())
 
-        use_direct_entry = has_breakout and (not has_pullback)
+        use_direct_entry = has_breakout or is_10ema_trend
         lock_tm_str = now_dt.strftime('%I:%M %p')
         lock_ts_val = time.time()
 
-        if fib_wave is not None and not use_direct_entry:
-            opt_entry = fib_wave["act_e"]
-            sl_p = fib_wave["sl"]
-            tg_p = fib_wave["t1"]
-            is_trig = fib_wave["trig"]
-            base_note = f"50% @ ₹{fib_wave['e1']} + 50% @ ₹{fib_wave['e2']} (T2: ₹{fib_wave['t2']})"
-            strats_disp = f"E1:{fib_wave['e1']} E2:{fib_wave['e2']} T2:{fib_wave['t2']} | " + " + ".join(matched_strats[:2])
-        else:
-            if is_b:
-                if use_direct_entry:
-                    opt_entry = round(ltp, 2)
-                    base_note = f"{'10-EMA Trend' if is_10ema_trend else 'Breakout'} Buy @ ₹{opt_entry:.1f}"
-                    is_trig = True
-                else:
-                    fib_382_b = imp_hi - 0.382 * (imp_hi - imp_lo)
-                    pullback_sup = max(ema10, vwap, fib_382_b)
-                    if (ltp - pullback_sup) > (0.6 * atr_5m):
-                        opt_entry = round(max(pullback_sup, ltp - 0.5 * atr_5m), 2)
-                        base_note = f"Pullback Buy @ ₹{opt_entry:.1f} (10-EMA/VWAP)"
-                        is_trig = False
-                    else:
-                        opt_entry = round(ltp, 2)
-                        base_note = f"Buy @ ₹{opt_entry:.1f}"
-                        is_trig = True
-
-                raw_sl = min(prev_swing_low - (0.25 * atr_5m), opt_entry - (1.1 * atr_5m))
-                if is_10ema_trend:
-                    raw_sl = min(raw_sl, ema10 - (0.5 * atr_5m))
-                risk_pts = float(np.clip(opt_entry - raw_sl, max(0.8 * atr_5m, opt_entry * 0.0035), min(2.4 * atr_5m, opt_entry * 0.014)))
-                sl_p = round(opt_entry - risk_pts, 2)
-                tg_p = round(max(opt_entry + (risk_pts * 2.2), hi if (hi - opt_entry) >= risk_pts * 1.4 else 0), 2)
+        if is_b:
+            if use_direct_entry:
+                opt_entry = round(ltp, 2)
+                base_note = f"{'10-EMA Trend' if is_10ema_trend else 'Breakout'} Buy @ ₹{opt_entry:.1f}"
+                is_trig = True
             else:
-                if use_direct_entry:
-                    opt_entry = round(ltp, 2)
-                    base_note = f"{'10-EMA Trend' if is_10ema_trend else 'Breakdown'} Sell @ ₹{opt_entry:.1f}"
-                    is_trig = True
+                pb_sup = max(ema10, vwap)
+                if (ltp - pb_sup) > (0.6 * atr_5m):
+                    opt_entry = round(max(pb_sup, ltp - 0.5 * atr_5m), 2)
+                    base_note = f"Pullback Buy @ ₹{opt_entry:.1f} (10-EMA/VWAP)"
+                    is_trig = False
                 else:
-                    fib_382_s = imp_lo + 0.382 * (imp_hi - imp_lo)
-                    bounce_res = min(ema10, vwap, fib_382_s)
-                    if (bounce_res - ltp) > (0.6 * atr_5m):
-                        opt_entry = round(min(bounce_res, ltp + 0.5 * atr_5m), 2)
-                        base_note = f"Bounce Sell @ ₹{opt_entry:.1f} (10-EMA/VWAP)"
-                        is_trig = False
-                    else:
-                        opt_entry = round(ltp, 2)
-                        base_note = f"Sell @ ₹{opt_entry:.1f}"
-                        is_trig = True
+                    opt_entry = round(ltp, 2)
+                    base_note = f"Buy @ ₹{opt_entry:.1f}"
+                    is_trig = True
 
-                raw_sl = max(prev_swing_high + (0.25 * atr_5m), opt_entry + (1.1 * atr_5m))
-                if is_10ema_trend:
-                    raw_sl = max(raw_sl, ema10 + (0.5 * atr_5m))
-                risk_pts = float(np.clip(raw_sl - opt_entry, max(0.8 * atr_5m, opt_entry * 0.0035), min(2.4 * atr_5m, opt_entry * 0.014)))
-                sl_p = round(opt_entry + risk_pts, 2)
-                tg_p = round(min(opt_entry - (risk_pts * 2.2), lo if (opt_entry - lo) >= risk_pts * 1.4 else 999999), 2)
-            strats_disp = " + ".join(matched_strats[:3])
+            raw_sl = min(prev_swing_low - (0.25 * atr_5m), opt_entry - (1.1 * atr_5m))
+            if is_10ema_trend:
+                raw_sl = min(raw_sl, ema10 - (0.5 * atr_5m))
+            risk_pts = float(np.clip(opt_entry - raw_sl, max(0.8 * atr_5m, opt_entry * 0.004), min(2.4 * atr_5m, opt_entry * 0.014)))
+            sl_p = round(opt_entry - risk_pts, 2)
+            tg_p = round(max(opt_entry + (risk_pts * 2.2), hi if (hi - opt_entry) >= risk_pts * 1.4 else 0), 2)
+        else:
+            if use_direct_entry:
+                opt_entry = round(ltp, 2)
+                base_note = f"{'10-EMA Trend' if is_10ema_trend else 'Breakdown'} Sell @ ₹{opt_entry:.1f}"
+                is_trig = True
+            else:
+                pb_res = min(ema10, vwap)
+                if (pb_res - ltp) > (0.6 * atr_5m):
+                    opt_entry = round(min(pb_res, ltp + 0.5 * atr_5m), 2)
+                    base_note = f"Bounce Sell @ ₹{opt_entry:.1f} (10-EMA/VWAP)"
+                    is_trig = False
+                else:
+                    opt_entry = round(ltp, 2)
+                    base_note = f"Sell @ ₹{opt_entry:.1f}"
+                    is_trig = True
 
+            raw_sl = max(prev_swing_high + (0.25 * atr_5m), opt_entry + (1.1 * atr_5m))
+            if is_10ema_trend:
+                raw_sl = max(raw_sl, ema10 + (0.5 * atr_5m))
+            risk_pts = float(np.clip(raw_sl - opt_entry, max(0.8 * atr_5m, opt_entry * 0.004), min(2.4 * atr_5m, opt_entry * 0.014)))
+            sl_p = round(opt_entry + risk_pts, 2)
+            tg_p = round(min(opt_entry - (risk_pts * 2.2), lo if (opt_entry - lo) >= risk_pts * 1.4 else 999999), 2)
+
+        strats_disp = " + ".join(matched_strats[:3])
         rr_ratio = round(abs(tg_p - opt_entry) / max(abs(opt_entry - sl_p), 0.01), 1)
         init_status = ("🟢 ACTIVE" if is_b else "🔴 ACTIVE") if is_trig else "⏳ WAITING ENTRY"
 
@@ -8220,6 +8149,27 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             nc["lock_ts"] = time.time() - (idx_n * 0.001)
             saved_locks[nc["sym"]] = nc
         _sync_today_alerts_to_sheet(today_str, saved_locks, force=True)
+
+        # Instant Mobile Telegram Notification directly from Browser Scanner
+        try:
+            _tg_tok = str(st.secrets.get("TELEGRAM_BOT_TOKEN", os.environ.get("TELEGRAM_BOT_TOKEN", ""))).strip()
+            _tg_cid = str(st.secrets.get("TELEGRAM_CHAT_ID", os.environ.get("TELEGRAM_CHAT_ID", ""))).strip()
+            if _tg_tok and _tg_cid:
+                for nc in new_top2:
+                    _msg = (
+                        f"🔔 <b>5m ALERT: {nc['sym']} ({nc['side']})</b>\n"
+                        f"⏰ Time: {nc['lock_time']} | {nc['status']}\n"
+                        f"💰 Entry: <b>₹{nc['opt_entry']}</b>\n"
+                        f"🛑 SL: <b>₹{nc['sl']}</b> | 🎯 TGT: <b>₹{nc['tg']}</b>\n"
+                        f"⚡ Setups: {nc['strats']}"
+                    )
+                    requests.post(
+                        f"https://api.telegram.org/bot{_tg_tok}/sendMessage",
+                        json={"chat_id": _tg_cid, "text": _msg, "parse_mode": "HTML"},
+                        timeout=5
+                    )
+        except Exception:
+            pass
 
     return new_top2
 
@@ -8633,6 +8583,11 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 legend=dict(orientation="h", y=-0.08, x=0, font=dict(size=9.5, color="#c9d1d9")),
                 annotations=[dict(text=f"<b>{win_rate:.0f}%</b><br>Win Rate", x=0.5, y=0.5, showarrow=False, font=dict(size=12, color="#e6edf3"))]
             )
+            fig = apply_locked_zone_to_ai_minichart(
+    fig, sym=sym, side=side, ltp=ltp, vwap=vwap, ema10=ema10,
+    atr_val=atr_5m, day_hi=hi, day_lo=lo,
+    is_breakout=any(k in str(strat_name) for k in ("BO", "ORB", "Gap", "Dump"))
+)
             st.plotly_chart(fig_out, use_container_width=True, key=f"al_out_{period_mode}_{cap_per_trade}", config={'displayModeBar': False})
 
         # CHART 3: Strategy-Wise Net P&L (Cleaned Labels + Trade Count & Win Rate)
