@@ -7830,7 +7830,70 @@ def _refresh_locked_alerts_live(df_universe):
         saved_locks.values(),
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
+def apply_locked_zone_to_ai_minichart(fig, sym, side, ltp, vwap, ema10, atr_val, day_hi, day_lo, is_breakout=False):
+    """Identifies Buying/Selling Zone (VWAP + 10-EMA) & locks BUY/SELL, SL, and TGT lines for the session."""
+    today_k = now_ist().strftime("%Y-%m-%d")
+    zone_store = _SS.setdefault("ai_pred_locked_zones", {})
+    if _SS.get("ai_pred_zone_date") != today_k:
+        zone_store.clear()
+        _SS["ai_pred_zone_date"] = today_k
 
+    side_u = str(side).upper()
+    is_b = side_u in ("BUY", "BULL", "LONG", "POSITIVE")
+    lock_key = f"{sym}_{'BUY' if is_b else 'SELL'}"
+
+    atr = max(float(atr_val or 0.0), float(ltp) * 0.003)
+    vw = float(vwap or ltp)
+    em = float(ema10 or vw)
+
+    if lock_key not in zone_store:
+        if is_b:
+            z_low = round(min(vw, em) - (0.20 * atr), 2)
+            z_high = round(max(vw, em) + (0.35 * atr), 2)
+            entry_p = round(float(ltp), 2) if (is_breakout or ltp <= z_high) else round(max(vw, em), 2)
+            risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
+            sl_p = round(entry_p - risk, 2)
+            tgt_p = round(max(entry_p + (risk * 2.2), float(day_hi or 0.0)), 2)
+        else:
+            z_low = round(min(vw, em) - (0.35 * atr), 2)
+            z_high = round(max(vw, em) + (0.20 * atr), 2)
+            entry_p = round(float(ltp), 2) if (is_breakout or ltp >= z_low) else round(min(vw, em), 2)
+            risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
+            sl_p = round(entry_p + risk, 2)
+            tgt_p = round(min(entry_p - (risk * 2.2), float(day_lo or 999999.0)), 2)
+
+        zone_store[lock_key] = {
+            "is_b": is_b, "z_low": z_low, "z_high": z_high,
+            "entry": entry_p, "sl": sl_p, "tgt": tgt_p
+        }
+
+    lz = zone_store[lock_key]
+    ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
+    ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f}"
+
+    fig.add_hrect(
+        y0=lz["z_low"], y1=lz["z_high"],
+        fillcolor="rgba(0, 230, 118, 0.14)" if lz["is_b"] else "rgba(255, 82, 82, 0.14)",
+        line_width=0, layer="below"
+    )
+    fig.add_hline(
+        y=lz["entry"], line_dash="dash", line_color=ent_col, line_width=1.2,
+        annotation_text=ent_lbl, annotation_position="top left",
+        annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor=ent_col
+    )
+    fig.add_hline(
+        y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.2,
+        annotation_text=f"SL ₹{lz['sl']:.1f}",
+        annotation_position="bottom left" if lz["is_b"] else "top left",
+        annotation_font=dict(size=8, color="#ffffff"), annotation_bgcolor="#d32f2f"
+    )
+    fig.add_hline(
+        y=lz["tgt"], line_dash="dash", line_color="#00e676", line_width=1.2,
+        annotation_text=f"TGT ₹{lz['tgt']:.1f}",
+        annotation_position="top right" if lz["is_b"] else "bottom right",
+        annotation_font=dict(size=8, color="#0b0f19"), annotation_bgcolor="#00e676"
+    )
+    return fig
 
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
     """Restored High-Profit Live Scanner + Rolling 10EMA-Trend + Instant Mobile Telegram Alerts."""
