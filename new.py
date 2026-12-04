@@ -7255,72 +7255,63 @@ st.markdown("""
         cursor: pointer !important;
         background: transparent !important;
     }
-    /* 🔥 Stock Name pakkana Right Side lo 📷 PNG & ⛶ Full Screen buttons eppudu hide avvakunda kanipinchela */
-    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"] {
+    /* ⛶ Fullscreen Icon matrame exact Top-Right Corner lo clean ga kanipinchela */
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"],
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) button[title="View fullscreen"] {
         position: absolute !important;
         top: 2px !important;
         right: 2px !important;
-        z-index: 105 !important;
-        background: rgba(11, 14, 20, 0.85) !important;
-        border-radius: 4px !important;
+        left: auto !important;
+        transform: none !important;
+        z-index: 120 !important;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
         padding: 0px !important;
+        visibility: visible !important;
+        opacity: 0.65 !important;
+        transition: opacity 0.15s ease !important;
     }
-    /* ⛶ Fullscreen Icon (.modebar) ni exact top-right corner (right: 2px) lo fix cheyadam */
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"] > div {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementContainer"]:hover div[data-testid="stElementToolbar"],
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) button[title="View fullscreen"]:hover {
+        opacity: 1 !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar-container,
+    div[data-testid="stFullScreenFrame"] .js-plotly-plot .plotly .modebar-container {
+        position: absolute !important;
+        top: 0px !important;
+        right: 0px !important;
+        left: auto !important;
+        width: auto !important;
+        z-index: 120 !important;
+    }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar,
     div[data-testid="stFullScreenFrame"] .js-plotly-plot .plotly .modebar {
         display: flex !important;
+        position: absolute !important;
         top: 2px !important;
         right: 2px !important;
-        z-index: 110 !important;
+        left: auto !important;
+        z-index: 120 !important;
         background: transparent !important;
-        opacity: 0 !important;
+        opacity: 0.65 !important;
         transition: opacity 0.15s ease !important;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) .js-plotly-plot .plotly .modebar-group,
     div[data-testid="stFullScreenFrame"] .js-plotly-plot .plotly .modebar-group {
         background: transparent !important;
-        padding: 0 !important;
+        padding: 0px !important;
     }
     div[data-testid="stElementContainer"]:hover .js-plotly-plot .plotly .modebar,
     div[data-testid="stFullScreenFrame"]:hover .js-plotly-plot .plotly .modebar,
     .js-plotly-plot:hover .plotly .modebar,
     div[data-testid="stFullScreenFrame"]:fullscreen .js-plotly-plot .plotly .modebar {
         opacity: 1 !important;
-    }
-    /* ⌖ Price/Time Icon: ⛶ pakkane hover lo clean ga kanipistundi (white box lekunda) */
-    .js-plotly-plot g.updatemenu-container {
-        opacity: 1 !important;
-    }
-    .js-plotly-plot g.updatemenu-button {
-        opacity: 0 !important;
-        transition: opacity 0.15s ease !important;
-        cursor: pointer !important;
-        pointer-events: all !important;
-    }
-    div[data-testid="stElementContainer"]:hover g.updatemenu-button,
-    div[data-testid="stFullScreenFrame"]:hover g.updatemenu-button,
-    div[data-testid="stPlotlyChart"]:hover g.updatemenu-button,
-    .js-plotly-plot:hover g.updatemenu-button,
-    div[data-testid="stFullScreenFrame"]:fullscreen g.updatemenu-button {
-        opacity: 1 !important;
-    }
-    .js-plotly-plot g.updatemenu-button rect,
-    .js-plotly-plot g.updatemenu-button rect.updatemenu-item-rect {
-        fill: transparent !important;
-        fill-opacity: 0 !important;
-        stroke: none !important;
-        stroke-width: 0 !important;
-        rx: 6px !important;
-        ry: 6px !important;
-    }
-    .js-plotly-plot g.updatemenu-button:hover rect,
-    .js-plotly-plot g.updatemenu-button:hover rect.updatemenu-item-rect {
-        fill: rgba(255, 255, 255, 0.14) !important;
-        fill-opacity: 1 !important;
-        stroke: none !important;
-    }
-    .js-plotly-plot g.updatemenu-button:hover text {
-        fill: #ffffff !important;
     }
     /* 🔥 News Mode Mini-Chart Full Screen Style */
     .mc-inline-card:fullscreen {
@@ -10175,71 +10166,12 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 fixedrange=True, range=_y_rng_final, **rc
             )
 
-            # ⌖ Crosshair Icon (Price/Time ON/OFF) — Fullscreen icon pakkane hover lo kanipistundi
-            _pt_on = {
-                "hovermode": "closest",
-                "margin.r": 42,
-                "margin.b": 18,
-                "yaxis.showticklabels": True,
-                "yaxis.showspikes": True,
-                "xaxis.showspikes": True,
-                "updatemenus[0].bgcolor": "rgba(0, 191, 255, 0.22)",
-                "updatemenus[0].font.color": "#00BFFF",
-                "updatemenus[0].pad.r": 0,
-            }
-            _pt_off = {
-                "hovermode": False,
-                "margin.r": 12,
-                "margin.b": 2,
-                "yaxis.showticklabels": False,
-                "yaxis.showspikes": False,
-                "xaxis.showticklabels": False,
-                "xaxis.showspikes": False,
-                "updatemenus[0].bgcolor": "rgba(0, 0, 0, 0)",
-                "updatemenus[0].font.color": "#94a3b8",
-                "updatemenus[0].pad.r": 20,
-            }
-            if show_vol:
-                _pt_on["xaxis2.showticklabels"] = True
-                _pt_on["xaxis2.showspikes"] = True
-                _pt_on["xaxis.showticklabels"] = False
-                _pt_off["xaxis2.showticklabels"] = False
-                _pt_off["xaxis2.showspikes"] = False
-            else:
-                _pt_on["xaxis.showticklabels"] = True
-
-            _btn_args, _btn_args2 = (_pt_off, _pt_on) if show_crosshair else (_pt_on, _pt_off)
-
-            fig.update_layout(
-                updatemenus=[dict(
-                    type="buttons",
-                    direction="left",
-                    showactive=False,
-                    x=1.0, xanchor="right",
-                    y=1.0, yanchor="top",
-                    pad=dict(r=0 if show_crosshair else 20, t=0, b=0, l=0),
-                    bgcolor="rgba(0, 191, 255, 0.22)" if show_crosshair else "rgba(0, 0, 0, 0)",
-                    borderwidth=0,
-                    font=dict(
-                        size=14,
-                        color="#00BFFF" if show_crosshair else "#94a3b8",
-                        family="sans-serif"
-                    ),
-                    buttons=[dict(
-                        label="⌖",
-                        method="relayout",
-                        args=[_btn_args],
-                        args2=[_btn_args2]
-                    )]
-                )]
-            )
-
             st.plotly_chart(
                 fig,
                 width="stretch",
                 key=f"plot_{fetch_sym}_{key_suffix}_{timeframe}_{show_vol}_{show_crosshair}",
                 config={
-                    "displayModeBar": "hover",
+                    "displayModeBar": True,
                     "displaylogo": False,
                     "modeBarButtonsToRemove": [
                         "toImage",
