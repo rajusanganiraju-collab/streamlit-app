@@ -7831,13 +7831,13 @@ def _refresh_locked_alerts_live(df_universe):
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
 def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None, rc=None):
-    """Finds exact 5m signal candle & time, shades Buying/Selling Zone, marks trigger candle, and locks BUY/SELL, SL, TGT."""
+    """Finds the FIRST valid 5m signal candle of the current VWAP trend leg, shades Buying/Selling Zone, and locks BUY/SELL, SL, TGT."""
     try:
         if fig is None or df_chart is None or df_chart.empty:
             return fig, None
 
         rc_kw = rc if isinstance(rc, dict) else {}
-        today_k = now_ist().strftime("%Y-%m-%d") + "_v2"
+        today_k = now_ist().strftime("%Y-%m-%d") + "_v3"
         zone_store = _SS.setdefault("ai_pred_locked_zones", {})
         if _SS.get("ai_pred_zone_date") != today_k:
             zone_store.clear()
@@ -7875,57 +7875,78 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         strat_u = str(strat_name).upper()
 
         if lock_key not in zone_store:
-            sig_idx = n_d - 1
+            # Step 1: Find the true start of the current VWAP trend leg (ignores minor 10-EMA pullbacks & 1-bar VWAP noise)
+            vwap_cond = (d["Close"] >= vwap_s) if is_b else (d["Close"] <= vwap_s)
+            vwap_start = n_d - 1
+            while vwap_start > 0:
+                if bool(vwap_cond.iloc[vwap_start - 1]):
+                    vwap_start -= 1
+                elif vwap_start > 1 and bool(vwap_cond.iloc[vwap_start - 2]):
+                    vwap_start -= 2
+                else:
+                    break
 
-            # 1. Exact Candle Detection based on Strategy
+            scan_from = max(1, vwap_start) if n_d > 1 else 0
+            sig_idx = scan_from
+
+            # Step 2: Forward-scan from trend start to pick the FIRST genuine signal candle
             if "CVD" in strat_u:
                 bf, sf = _detect_5m_cvd_flips(d)
                 flips = bf if is_b else sf
                 valid_f = [
                     i for i in flips
-                    if (is_b and float(d["Close"].iloc[i]) >= float(vwap_s.iloc[i]))
-                    or ((not is_b) and float(d["Close"].iloc[i]) <= float(vwap_s.iloc[i]))
+                    if i >= scan_from
+                    and ((is_b and float(d["Close"].iloc[i]) >= float(vwap_s.iloc[i]))
+                         or ((not is_b) and float(d["Close"].iloc[i]) <= float(vwap_s.iloc[i])))
                 ]
                 if valid_f:
-                    sig_idx = valid_f[-1]
+                    sig_idx = valid_f[0]
                 elif flips:
-                    sig_idx = flips[-1]
+                    in_dir = [i for i in flips if i >= scan_from]
+                    sig_idx = in_dir[0] if in_dir else flips[0]
 
             elif ("ORB" in strat_u or "1-HR" in strat_u) and n_d > 12:
                 orb_h = float(d["High"].iloc[:12].max())
                 orb_l = float(d["Low"].iloc[:12].min())
+                found_orb = False
                 for i in range(12, n_d):
                     c_i = float(d["Close"].iloc[i])
                     if (is_b and c_i > orb_h) or ((not is_b) and c_i < orb_l):
                         sig_idx = i
+                        found_orb = True
                         break
+                if not found_orb:
+                    sig_idx = scan_from
 
             elif any(k in strat_u for k in ("DIP", "BOUNCE", "REJECT")):
-                for i in range(n_d - 1, 0, -1):
+                found_dip = False
+                for i in range(scan_from, n_d):
                     vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
                     if is_b and float(d["Low"].iloc[i]) <= max(vw_i, em_i) * 1.004 and float(d["Close"].iloc[i]) > em_i and float(d["Close"].iloc[i]) >= float(d["Open"].iloc[i]):
                         sig_idx = i
+                        found_dip = True
                         break
                     elif (not is_b) and float(d["High"].iloc[i]) >= min(vw_i, em_i) * 0.996 and float(d["Close"].iloc[i]) < em_i and float(d["Close"].iloc[i]) <= float(d["Open"].iloc[i]):
                         sig_idx = i
+                        found_dip = True
                         break
+                if not found_dip:
+                    sig_idx = scan_from
 
             else:
-                # Start of current uninterrupted trend above/below VWAP & 10-EMA
-                cond = (d["Close"] >= vwap_s) & (d["Close"] >= ema10_s) if is_b else (d["Close"] <= vwap_s) & (d["Close"] <= ema10_s)
-                run_start = n_d - 1
-                while run_start > 0 and bool(cond.iloc[run_start - 1]):
-                    run_start -= 1
-                if run_start == 0 and n_d > 1:
-                    # Trending from 9:15 AM -> pick first high-volume confirmation candle (9:20 AM+)
-                    sig_idx = 1
-                    for i in range(1, min(n_d, 15)):
-                        c_ok = (float(d["Close"].iloc[i]) > float(d["Open"].iloc[i])) if is_b else (float(d["Close"].iloc[i]) < float(d["Open"].iloc[i]))
-                        if c_ok and float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.2:
-                            sig_idx = i
-                            break
-                else:
-                    sig_idx = run_start
+                # First confirmed candle in the VWAP trend leg where price is also aligned with 10-EMA
+                found_tr = False
+                for i in range(scan_from, n_d):
+                    c_i, o_i = float(d["Close"].iloc[i]), float(d["Open"].iloc[i])
+                    vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
+                    dir_ok = (c_i >= vw_i and c_i >= em_i and c_i >= o_i) if is_b else (c_i <= vw_i and c_i <= em_i and c_i <= o_i)
+                    vol_ok = (vwap_start > 0) or (float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.15)
+                    if dir_ok and vol_ok:
+                        sig_idx = i
+                        found_tr = True
+                        break
+                if not found_tr:
+                    sig_idx = scan_from
 
             sig_idx = max(0, min(n_d - 1, int(sig_idx)))
             sig_ts = d.index[sig_idx]
