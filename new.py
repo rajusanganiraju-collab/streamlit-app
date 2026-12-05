@@ -7435,17 +7435,25 @@ st.markdown("""
         min-height: 38px !important;
         font-size: 13px !important;
     }
-    /* ⌖ Mini-Chart Crosshair Toggle Button (Fullscreen icon pakkana) */
+    /* ⌖ Mini-Chart Crosshair Toggle Button (stFullScreenFrame ni touch cheyakunda) */
+    .js-plotly-plot {
+        position: relative !important;
+    }
+    div[data-testid="stElementToolbar"],
+    button[title="View fullscreen"],
+    button[title="Exit fullscreen"] {
+        z-index: 960 !important;
+    }
     .mc-xhair-btn {
         position: absolute !important;
         top: 2px !important;
-        right: 30px !important;
-        z-index: 125 !important;
+        right: 32px !important;
+        z-index: 950 !important;
         width: 24px !important;
         height: 22px !important;
         border-radius: 4px !important;
         border: 1px solid #4b5563 !important;
-        background: rgba(22, 27, 34, 0.90) !important;
+        background: rgba(22, 27, 34, 0.92) !important;
         color: #e6edf3 !important;
         font-size: 13px !important;
         line-height: 20px !important;
@@ -7453,12 +7461,14 @@ st.markdown("""
         cursor: pointer !important;
         padding: 0 !important;
         opacity: 0;
+        pointer-events: auto !important;
         transition: opacity 0.15s ease, background 0.15s ease;
         user-select: none;
         touch-action: manipulation;
     }
     div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover .mc-xhair-btn,
-    div[data-testid="stFullScreenFrame"]:fullscreen .mc-xhair-btn,
+    div[data-testid="stFullScreenFrame"]:hover .mc-xhair-btn,
+    .js-plotly-plot:hover .mc-xhair-btn,
     .mc-xhair-btn.active {
         opacity: 1 !important;
     }
@@ -7477,18 +7487,18 @@ st.markdown("""
         }
     }
     .mc-xhair-layer {
-        position: absolute;
-        inset: 0;
-        z-index: 110;
+        position: absolute !important;
+        inset: 0 !important;
+        z-index: 900 !important;
         pointer-events: none;
         display: none;
         overflow: hidden;
     }
     .mc-xhair-layer.active {
-        display: block;
-        pointer-events: auto;
-        cursor: crosshair;
-        touch-action: none;
+        display: block !important;
+        pointer-events: auto !important;
+        cursor: crosshair !important;
+        touch-action: none !important;
     }
     .mc-xh-vline {
         position: absolute;
@@ -14096,113 +14106,142 @@ def render_live_ui():
                 }};
 
                 parentWin.applyRight20State(true);
-                // 5. Mini-Chart Crosshair (Dashed Lines + White Price & Time Boxes Only)
-                parentWin.attachMiniCrosshairs = function() {{
-                    const plots = parentDoc.querySelectorAll('.js-plotly-plot');
-                    plots.forEach(gd => {{
-                        const host = gd.closest('[data-testid="stFullScreenFrame"]') || gd.parentElement;
-                        if (!host || host.querySelector('.mc-xhair-btn')) return;
-                        if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
-
-                        const btn = parentDoc.createElement('button');
-                        btn.type = 'button';
-                        btn.className = 'mc-xhair-btn';
-                        btn.title = 'Toggle Crosshair (Price & Time)';
-                        btn.innerHTML = '⌖';
-
-                        const layer = parentDoc.createElement('div');
-                        layer.className = 'mc-xhair-layer';
-                        layer.innerHTML =
-                            '<div class="mc-xh-vline" style="display:none;"></div>' +
-                            '<div class="mc-xh-hline" style="display:none;"></div>' +
-                            '<div class="mc-xh-price" style="display:none;"></div>' +
-                            '<div class="mc-xh-time" style="display:none;"></div>';
-
-                        const vline = layer.querySelector('.mc-xh-vline');
-                        const hline = layer.querySelector('.mc-xh-hline');
-                        const pBox  = layer.querySelector('.mc-xh-price');
-                        const tBox  = layer.querySelector('.mc-xh-time');
-
-                        function hideLines() {{
-                            vline.style.display = 'none';
-                            hline.style.display = 'none';
-                            pBox.style.display  = 'none';
-                            tBox.style.display  = 'none';
-                        }}
-
-                        function updateAt(clientX, clientY) {{
-                            const fl = gd._fullLayout;
-                            if (!fl || !fl.xaxis || !fl.yaxis) return;
-                            const rect = gd.getBoundingClientRect();
-                            const px = clientX - rect.left;
-                            const py = clientY - rect.top;
-                            const xa = fl.xaxis, ya = fl.yaxis;
-
-                            if (px < xa._offset || px > xa._offset + xa._length) return;
-
-                            const [xMin, xMax] = xa.range;
-                            const xFrac = (px - xa._offset) / xa._length;
-                            const times = (fl.meta && fl.meta.times) ? fl.meta.times : [];
-                            const rawIdx = Math.round(xMin + xFrac * (xMax - xMin));
-                            const idx = times.length ? Math.max(0, Math.min(times.length - 1, rawIdx)) : rawIdx;
-                            const snapX = times.length ? (xa._offset + ((idx - xMin) / (xMax - xMin)) * xa._length) : px;
-
-                            vline.style.display = 'block';
-                            vline.style.left = snapX + 'px';
-                            if (times[idx]) {{
-                                tBox.style.display = 'block';
-                                tBox.style.left = Math.max(38, Math.min(rect.width - 44, snapX)) + 'px';
-                                tBox.textContent = times[idx];
-                            }}
-
-                            if (py >= ya._offset && py <= ya._offset + ya._length) {{
-                                const [yMin, yMax] = ya.range;
-                                const yFrac = (py - ya._offset) / ya._length;
-                                const price = yMax - yFrac * (yMax - yMin);
-
-                                hline.style.display = 'block';
-                                hline.style.top = py + 'px';
-                                pBox.style.display = 'block';
-                                pBox.style.top = Math.max(12, Math.min(rect.height - 14, py)) + 'px';
-                                pBox.textContent = price.toFixed(2);
-                            }} else {{
-                                hline.style.display = 'none';
-                                pBox.style.display = 'none';
-                            }}
-                        }}
-
-                        btn.addEventListener('click', (e) => {{
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const isOn = btn.classList.toggle('active');
-                            layer.classList.toggle('active', isOn);
-                            if (!isOn) hideLines();
+                // 5. Mini-Chart Crosshair Engine (Runs in Main Window -> Survives 30s Refresh + Fullscreen Safe)
+                if (!parentDoc.getElementById('mc-xhair-engine-v2')) {{
+                    const sc = parentDoc.createElement('script');
+                    sc.id = 'mc-xhair-engine-v2';
+                    sc.textContent = '(' + (function() {{
+                        // Clean up any old broken position style from earlier version
+                        document.querySelectorAll('[data-testid="stFullScreenFrame"]').forEach(el => {{
+                            if (el.style.position === 'relative') el.style.position = '';
+                            el.querySelectorAll(':scope > .mc-xhair-btn, :scope > .mc-xhair-layer').forEach(n => n.remove());
                         }});
 
-                        layer.addEventListener('mousemove', (e) => updateAt(e.clientX, e.clientY));
-                        layer.addEventListener('mouseleave', hideLines);
-
-                        layer.addEventListener('touchstart', (e) => {{
-                            if (e.touches && e.touches[0]) {{
-                                e.preventDefault();
-                                updateAt(e.touches[0].clientX, e.touches[0].clientY);
+                        function getTimes(gd) {{
+                            const fl = gd._fullLayout || {{}};
+                            if (fl.meta && Array.isArray(fl.meta.times) && fl.meta.times.length) return fl.meta.times;
+                            if (gd.layout && gd.layout.meta && Array.isArray(gd.layout.meta.times) && gd.layout.meta.times.length) return gd.layout.meta.times;
+                            const traces = gd.data || [];
+                            for (let i = 0; i < traces.length; i++) {{
+                                if (Array.isArray(traces[i].text) && traces[i].text.length) {{
+                                    return traces[i].text.map(t => String(t || '').split('<br>')[0].replace('🕒 ', '').replace(' IST', '').trim());
+                                }}
                             }}
-                        }}, {{ passive: false }});
+                            return [];
+                        }}
 
-                        layer.addEventListener('touchmove', (e) => {{
-                            if (e.touches && e.touches[0]) {{
-                                e.preventDefault();
-                                updateAt(e.touches[0].clientX, e.touches[0].clientY);
-                            }}
-                        }}, {{ passive: false }});
+                        window.attachMiniCrosshairs = function() {{
+                            const plots = document.querySelectorAll('.js-plotly-plot');
+                            plots.forEach(gd => {{
+                                if (!gd || gd.querySelector('.mc-xhair-btn')) return;
 
-                        host.appendChild(layer);
-                        host.appendChild(btn);
-                    }});
-                }};
+                                const btn = document.createElement('button');
+                                btn.type = 'button';
+                                btn.className = 'mc-xhair-btn';
+                                btn.title = 'Toggle Crosshair (Price & Time)';
+                                btn.innerHTML = '⌖';
 
-                parentWin.attachMiniCrosshairs();
-                setTimeout(parentWin.attachMiniCrosshairs, 500);
+                                const layer = document.createElement('div');
+                                layer.className = 'mc-xhair-layer';
+                                layer.innerHTML =
+                                    '<div class="mc-xh-vline" style="display:none;"></div>' +
+                                    '<div class="mc-xh-hline" style="display:none;"></div>' +
+                                    '<div class="mc-xh-price" style="display:none;"></div>' +
+                                    '<div class="mc-xh-time" style="display:none;"></div>';
+
+                                const vline = layer.querySelector('.mc-xh-vline');
+                                const hline = layer.querySelector('.mc-xh-hline');
+                                const pBox  = layer.querySelector('.mc-xh-price');
+                                const tBox  = layer.querySelector('.mc-xh-time');
+
+                                function hideLines() {{
+                                    vline.style.display = 'none';
+                                    hline.style.display = 'none';
+                                    pBox.style.display  = 'none';
+                                    tBox.style.display  = 'none';
+                                }}
+
+                                function updateAt(clientX, clientY) {{
+                                    const fl = gd._fullLayout;
+                                    if (!fl || !fl.xaxis || !fl.yaxis) return;
+                                    const rect = gd.getBoundingClientRect();
+                                    const px = clientX - rect.left;
+                                    const py = clientY - rect.top;
+                                    const xa = fl.xaxis, ya = fl.yaxis;
+
+                                    if (px < xa._offset || px > xa._offset + xa._length) return;
+
+                                    const xMin = Number(xa.range[0]);
+                                    const xMax = Number(xa.range[1]);
+                                    const xFrac = (px - xa._offset) / xa._length;
+                                    const times = getTimes(gd);
+                                    const rawIdx = Math.round(xMin + xFrac * (xMax - xMin));
+                                    const idx = times.length ? Math.max(0, Math.min(times.length - 1, rawIdx)) : rawIdx;
+                                    const snapX = times.length ? (xa._offset + ((idx - xMin) / (xMax - xMin)) * xa._length) : px;
+
+                                    vline.style.display = 'block';
+                                    vline.style.left = snapX + 'px';
+                                    if (times[idx]) {{
+                                        tBox.style.display = 'block';
+                                        tBox.style.left = Math.max(38, Math.min(rect.width - 44, snapX)) + 'px';
+                                        tBox.textContent = times[idx];
+                                    }}
+
+                                    if (py >= ya._offset && py <= ya._offset + ya._length) {{
+                                        const yMin = Number(ya.range[0]);
+                                        const yMax = Number(ya.range[1]);
+                                        const yFrac = (py - ya._offset) / ya._length;
+                                        const price = yMax - yFrac * (yMax - yMin);
+
+                                        hline.style.display = 'block';
+                                        hline.style.top = py + 'px';
+                                        pBox.style.display = 'block';
+                                        pBox.style.top = Math.max(12, Math.min(rect.height - 14, py)) + 'px';
+                                        pBox.textContent = price.toFixed(2);
+                                    }} else {{
+                                        hline.style.display = 'none';
+                                        pBox.style.display = 'none';
+                                    }}
+                                }}
+
+                                btn.addEventListener('click', (e) => {{
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const isOn = btn.classList.toggle('active');
+                                    layer.classList.toggle('active', isOn);
+                                    if (!isOn) hideLines();
+                                }});
+
+                                layer.addEventListener('mousemove', (e) => updateAt(e.clientX, e.clientY));
+                                layer.addEventListener('mouseleave', hideLines);
+
+                                layer.addEventListener('touchstart', (e) => {{
+                                    if (e.touches && e.touches[0]) {{
+                                        e.preventDefault();
+                                        updateAt(e.touches[0].clientX, e.touches[0].clientY);
+                                    }}
+                                }}, {{ passive: false }});
+
+                                layer.addEventListener('touchmove', (e) => {{
+                                    if (e.touches && e.touches[0]) {{
+                                        e.preventDefault();
+                                        updateAt(e.touches[0].clientX, e.touches[0].clientY);
+                                    }}
+                                }}, {{ passive: false }});
+
+                                gd.appendChild(layer);
+                                gd.appendChild(btn);
+                            }});
+                        }};
+
+                        window.attachMiniCrosshairs();
+                    }}).toString() + ')();';
+                    parentDoc.head.appendChild(sc);
+                }}
+                if (parentWin.attachMiniCrosshairs) {{
+                    parentWin.attachMiniCrosshairs();
+                    setTimeout(parentWin.attachMiniCrosshairs, 500);
+                }}
 
                 if (parentWin._rpSyncInterval) clearInterval(parentWin._rpSyncInterval);
                 parentWin._rpSyncInterval = setInterval(() => {{
