@@ -11342,21 +11342,24 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         pnl_pct = float(d_r["PnL_Pct"] or 0)
         qty = max(1, int(cap_per_trade // ent)) if ent > 0 else 0
         is_cl = d_r["Outcome"] in ("TGT", "SL")
-        if qty > 0 and ent > 0:
+        is_unfilled = d_r["Outcome"] in ("WAIT", "EXP")
+        if is_unfilled or qty <= 0 or ent <= 0:
+            gross_rs = chg_rs = net_rs = 0.0
+        else:
             ent_v = qty * ent
             gross_rs = ent_v * (pnl_pct / 100.0)
             buy_v, sell_v = (ent_v, max(0.0, ent_v + gross_rs)) if d_r["Side"] == "BUY" else (max(0.0, ent_v - gross_rs), ent_v)
-            chg_rs = _calc_delivery_charges(buy_v, sell_v, is_closed=is_cl)
+            chg_rs = _calc_delivery_charges(buy_v, sell_v, is_closed=is_cl) if is_cl else 0.0
             net_rs = gross_rs - chg_rs
-        else:
-            gross_rs = chg_rs = net_rs = 0.0
         d_r["_qty"], d_r["_gross"], d_r["_charges"], d_r["_net"] = qty, gross_rs, chg_rs, net_rs
         norm_recs.append(d_r)
 
     tot_n = len(norm_recs)
     tgt_n = sum(1 for x in norm_recs if x["Outcome"] == "TGT")
     sl_n = sum(1 for x in norm_recs if x["Outcome"] == "SL")
-    act_n = max(0, tot_n - tgt_n - sl_n)
+    act_n = sum(1 for x in norm_recs if x["Outcome"] == "ACTIVE")
+    wait_n = sum(1 for x in norm_recs if x["Outcome"] == "WAIT")
+    exp_n = sum(1 for x in norm_recs if x["Outcome"] == "EXP")
     cl_n = tgt_n + sl_n
     wr_all = (tgt_n / cl_n * 100.0) if cl_n > 0 else 0.0
     tot_gross = sum(x["_gross"] for x in norm_recs)
@@ -11371,7 +11374,7 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         k1.metric("🏆 Total Swing Trades", f"{tot_n}", delta=f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
         k2.metric("🎯 Target Hit", f"{tgt_n}", delta=f"Win Rate: {wr_all:.0f}%" if cl_n > 0 else "Running")
         k3.metric("🛑 SL Hit", f"{sl_n}", delta=f"Profit Factor: {pf_all:.2f}x")
-        k4.metric("⚡ Open / Active", f"{act_n}")
+        k4.metric("⚡ Active / ⏳ Wait", f"{act_n} / {wait_n}", delta=f"🚫 No Entry: {exp_n}" if exp_n > 0 else None)
         k5.metric("💰 Est. Net P&L (CNC)", f"₹{tot_net:+,.0f}", delta=f"Gross: ₹{tot_gross:+,.0f} | Fees: -₹{tot_chg:,.0f}")
 
     # Strategy-wise aggregation
@@ -11564,7 +11567,7 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
     led_rows = ""
     for i, x in enumerate(led):
         bg = "row-dark" if i % 2 == 0 else "row-light"
-        st_c = "#3fb950" if x["Outcome"] == "TGT" else ("#f85149" if x["Outcome"] == "SL" else "#38bdf8")
+        st_c = "#3fb950" if x["Outcome"] == "TGT" else ("#f85149" if x["Outcome"] == "SL" else ("#ffd700" if x["Outcome"] == "WAIT" else ("#8b949e" if x["Outcome"] == "EXP" else "#38bdf8")))
         _leg_row_key = f"{x['Entry_Date']}|{x['Strategy']}|{x['Symbol']}"
         del_href = f"?del_leg_row={urllib.parse.quote(_leg_row_key)}"
         led_rows += (
