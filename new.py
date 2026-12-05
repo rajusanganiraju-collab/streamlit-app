@@ -11404,13 +11404,13 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         with fc0:
             ch_dt = st.selectbox("📅 Entry Date", _dt_opts, index=0, key="leg_ch_dt")
         with fc1:
-            ch_st = st.selectbox("🏆 Strategy (#1 First)", [r["Strategy"] for r in strat_rows] + ["All Strategies (Unique)"], index=0, key="leg_ch_st")
+            ch_st = st.selectbox("🏆 Strategy", ["All Strategies (Unique)"] + [r["Strategy"] for r in strat_rows], index=0, key="leg_ch_st_v2")
         with fc2:
             ch_out = st.selectbox("Outcome", ["All Outcomes", "⚡ Active Only", "🎯 TGT Hit Only", "🛑 SL Hit Only"], key="leg_ch_out")
         with fc3:
             ch_sd = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="leg_ch_sd")
         with fc4:
-            ch_lim = st.selectbox("Limit", [16, 24, 36, 48], index=1, format_func=lambda n: f"Top {n}", key="leg_ch_lim")
+            ch_lim = st.selectbox("Limit", [24, 48, 80, 150], index=1, format_func=lambda n: "All" if n == 150 else f"Top {n}", key="leg_ch_lim_v2")
 
         _dts = _ch_dates if str(ch_dt).startswith("📅 All Dates") else [str(ch_dt)[:10]]
         sel_recs = [x for x in norm_recs if x["Entry_Date"] in _dts]
