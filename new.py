@@ -9895,7 +9895,9 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             }
 
     for rec in live_eval:
-        combined_map[(rec["Date"], rec["Strategy"], rec["Symbol"])] = rec
+        k_rec = (rec["Date"], rec["Strategy"], rec["Symbol"])
+        if k_rec not in combined_map:
+            combined_map[k_rec] = rec
 
     all_recs = list(combined_map.values())
     if not all_recs:
