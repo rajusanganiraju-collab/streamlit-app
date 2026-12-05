@@ -6620,44 +6620,372 @@ def render_levels_table(df_subset):
     html_out += _build_lvl_subtable(df_sell, "🔴 NEGATIVE / SELL — INTRADAY TRADING LEVELS", "#7f1d1d")
     return html_out
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def _fetch_closed_trades_chart_data(syms_tuple):
+    """Closed trades stocks kosam 1Y daily OHLC batch download chesi 30 mins cache chestundi."""
+    out = {}
+    syms = [str(s).upper().strip() for s in dict.fromkeys(syms_tuple) if str(s).strip()]
+    if not syms:
+        return out
+
+    tkrs = [f"{s}.NS" for s in syms]
+    try:
+        raw = yf.download(tkrs, period="1y", interval="1d", progress=False, group_by="ticker", threads=8, timeout=15)
+        if raw is not None and not raw.empty:
+            if len(tkrs) == 1:
+                d = raw.copy()
+                if isinstance(d.columns, pd.MultiIndex):
+                    d.columns = d.columns.get_level_values(-1)
+                d = d.dropna(subset=["Open", "High", "Low", "Close"])
+                if not d.empty:
+                    d.index = pd.to_datetime(d.index).tz_localize(None)
+                    out[syms[0]] = d
+            elif isinstance(raw.columns, pd.MultiIndex):
+                if "Close" in raw.columns.levels[0] and tkrs[0] not in raw.columns.levels[0]:
+                    raw = raw.swaplevel(axis=1)
+                lvl0 = set(raw.columns.get_level_values(0))
+                for s, t in zip(syms, tkrs):
+                    if t in lvl0:
+                        d = raw[t].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+                        if not d.empty:
+                            d.index = pd.to_datetime(d.index).tz_localize(None)
+                            out[s] = d
+    except Exception:
+        pass
+
+    # .NS lo dorkani stocks ki .BO fallback
+    for s in syms:
+        if s not in out:
+            try:
+                rb = yf.download(f"{s}.BO", period="1y", interval="1d", progress=False, timeout=8)
+                if isinstance(rb.columns, pd.MultiIndex):
+                    rb.columns = rb.columns.get_level_values(0)
+                rb = rb.dropna(subset=["Open", "High", "Low", "Close"])
+                if not rb.empty:
+                    rb.index = pd.to_datetime(rb.index).tz_localize(None)
+                    out[s] = rb
+            except Exception:
+                pass
+    return out
+
+
+def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_date_str, pnl_rs, pnl_pct):
+    """Hover popup kosam Buy/Sell price lines & date markers tho Daily Candlestick SVG build chestundi."""
+    safe_sym = _html.escape(sym)
+    p_col = "#3fb950" if pnl_rs >= 0 else "#f85149"
+    p_sign = "+" if pnl_rs > 0 else ""
+
+    if df_d is None or df_d.empty or len(df_d) < 2:
+        return (
+            f"<div class='ct-mini-card'>"
+            f"<div class='ct-mini-hdr'><b>{safe_sym}</b>"
+            f"<span style='color:{p_col};font-weight:bold;'>{p_sign}₹{pnl_rs:,.0f} ({p_sign}{pnl_pct:.1f}%)</span></div>"
+            f"<div style='padding:26px 10px;text-align:center;color:#8b949e;font-size:11px;'>"
+            f"Chart data unavailable for {safe_sym}</div></div>"
+        )
+
+    d = df_d.sort_index().copy()
+    d["EMA20"] = d["Close"].ewm(span=20, adjust=False).mean()
+    cur_ltp = float(d["Close"].iloc[-1])
+
+    b_dt = pd.to_datetime(buy_date_str, errors="coerce") if buy_date_str not in ("-", "", "nan", "NaN") else pd.NaT
+    s_dt = pd.to_datetime(sell_date_str, errors="coerce") if sell_date_str not in ("-", "", "nan", "NaN") else pd.NaT
+
+    # Buy/Sell dates ki daggara unna crisp window slice cheyadam (max ~75 candles)
+    if pd.notna(b_dt) and pd.notna(s_dt):
+        win_start = b_dt - pd.Timedelta(days=15)
+        win_end = s_dt + pd.Timedelta(days=25)
+        d_win = d[(d.index >= win_start) & (d.index <= win_end)]
+        if len(d_win) < 15:
+            d_win = d.tail(65)
+        elif len(d_win) > 85:
+            d_win = d_win.tail(85)
+    elif pd.notna(s_dt):
+        win_start = s_dt - pd.Timedelta(days=75)
+        win_end = s_dt + pd.Timedelta(days=25)
+        d_win = d[(d.index >= win_start) & (d.index <= win_end)]
+        if len(d_win) < 15:
+            d_win = d.tail(65)
+    else:
+        d_win = d.tail(65)
+
+    d_win = d_win.copy()
+    n_bars = len(d_win)
+    if n_bars < 2:
+        d_win = d.tail(30).copy()
+        n_bars = len(d_win)
+
+    y_vals = [float(d_win["Low"].min()), float(d_win["High"].max())]
+    if buy_p > 0:
+        y_vals.append(buy_p)
+    if sell_p > 0:
+        y_vals.append(sell_p)
+    y_min, y_max = min(y_vals), max(y_vals)
+    y_rng = max(y_max - y_min, max(buy_p, sell_p, cur_ltp, 1.0) * 0.015)
+    y_lo = y_min - y_rng * 0.14
+    y_hi = y_max + y_rng * 0.14
+
+    W, H_svg = 360, 170
+    p_top, p_bot = 10, 146
+    step_x = (W - 62) / max(n_bars, 1)
+    bar_w = max(2.2, min(6.0, step_x * 0.68))
+
+    def py(val):
+        return round(p_bot - ((float(val) - y_lo) / (y_hi - y_lo)) * (p_bot - p_top), 1)
+
+    # Buy & Sell date nearest bar indices
+    b_idx, s_idx = None, None
+    if pd.notna(b_dt) and d_win.index[0] <= b_dt + pd.Timedelta(days=4) and d_win.index[-1] >= b_dt - pd.Timedelta(days=4):
+        b_idx = int(np.argmin(np.abs((d_win.index - b_dt).days)))
+    if pd.notna(s_dt) and d_win.index[0] <= s_dt + pd.Timedelta(days=4) and d_win.index[-1] >= s_dt - pd.Timedelta(days=4):
+        s_idx = int(np.argmin(np.abs((d_win.index - s_dt).days)))
+
+    elems = []
+    ema_pts = []
+    for idx in range(n_bars):
+        cx = round(6 + idx * step_x + step_x * 0.5, 1)
+        o_v = float(d_win["Open"].iloc[idx])
+        h_v = float(d_win["High"].iloc[idx])
+        l_v = float(d_win["Low"].iloc[idx])
+        c_v = float(d_win["Close"].iloc[idx])
+        em_v = float(d_win["EMA20"].iloc[idx])
+
+        col = "#2ea043" if c_v >= o_v else "#da3633"
+        yh, yl, yo, yc = py(h_v), py(l_v), py(o_v), py(c_v)
+        elems.append(f"<line x1='{cx}' y1='{yh}' x2='{cx}' y2='{yl}' stroke='{col}' stroke-width='1.1'/>")
+        elems.append(f"<rect x='{round(cx - bar_w/2, 1)}' y='{min(yo, yc)}' width='{round(bar_w, 1)}' height='{max(1.5, abs(yc - yo))}' fill='{col}'/>")
+        ema_pts.append(f"{cx},{py(em_v)}")
+
+        if idx == b_idx:
+            elems.append(f"<text x='{cx}' y='{min(p_bot + 9, yl + 10)}' fill='#38bdf8' font-size='8.5' font-family='monospace' font-weight='bold' text-anchor='middle'>▲B</text>")
+        if idx == s_idx:
+            elems.append(f"<text x='{cx}' y='{max(p_top + 6, yh - 3)}' fill='{p_col}' font-size='8.5' font-family='monospace' font-weight='bold' text-anchor='middle'>▼S</text>")
+
+    elems.append(f"<polyline fill='none' stroke='#00BFFF' stroke-width='1.2' stroke-dasharray='4,3' opacity='0.85' points='{' '.join(ema_pts)}'/>")
+
+    # Buy & Sell Horizontal Lines + Non-overlapping Price Labels
+    by = py(buy_p) if buy_p > 0 else None
+    sy = py(sell_p) if sell_p > 0 else None
+    by_lbl, sy_lbl = by, sy
+    if by_lbl is not None and sy_lbl is not None and abs(by_lbl - sy_lbl) < 13:
+        if by_lbl >= sy_lbl:
+            by_lbl = min(p_bot - 4, by_lbl + 6.5)
+            sy_lbl = max(p_top + 7, sy_lbl - 6.5)
+        else:
+            by_lbl = max(p_top + 7, by_lbl - 6.5)
+            sy_lbl = min(p_bot - 4, sy_lbl + 6.5)
+
+    if by is not None:
+        elems.append(f"<line x1='6' y1='{by}' x2='{W - 56}' y2='{by}' stroke='#38bdf8' stroke-width='1.2' stroke-dasharray='4,3'/>")
+        elems.append(f"<rect x='{W - 55}' y='{by_lbl - 6.5}' width='53' height='12.5' rx='2' fill='#38bdf8'/>")
+        elems.append(f"<text x='{W - 28.5}' y='{by_lbl + 2.5}' fill='#0b0e14' font-size='8' font-family='monospace' font-weight='bold' text-anchor='middle'>B:{buy_p:.1f}</text>")
+
+    if sy is not None:
+        elems.append(f"<line x1='6' y1='{sy}' x2='{W - 56}' y2='{sy}' stroke='{p_col}' stroke-width='1.2' stroke-dasharray='4,3'/>")
+        elems.append(f"<rect x='{W - 55}' y='{sy_lbl - 6.5}' width='53' height='12.5' rx='2' fill='{p_col}'/>")
+        elems.append(f"<text x='{W - 28.5}' y='{sy_lbl + 2.5}' fill='#0b0e14' font-size='8' font-family='monospace' font-weight='bold' text-anchor='middle'>S:{sell_p:.1f}</text>")
+
+    dt_start = d_win.index[0].strftime("%d-%b")
+    dt_end = d_win.index[-1].strftime("%d-%b")
+    elems.append(f"<text x='6' y='{H_svg - 3}' fill='#8b949e' font-size='8.5' font-family='monospace'>{dt_start}</text>")
+    elems.append(f"<text x='{W - 58}' y='{H_svg - 3}' fill='#8b949e' font-size='8.5' font-family='monospace' text-anchor='end'>{dt_end}</text>")
+
+    post_sell_pct = ((cur_ltp - sell_p) / sell_p * 100.0) if sell_p > 0 else 0.0
+    ps_col = "#3fb950" if post_sell_pct >= 0 else "#f85149"
+
+    return (
+        f"<div class='ct-mini-card'>"
+        f"<div class='ct-mini-hdr'>"
+        f"<span><b style='color:#fff;font-size:12.5px;'>{safe_sym}</b> "
+        f"<span style='color:#8b949e;font-size:10px;'>(1D Chart)</span></span>"
+        f"<span style='color:{p_col};font-weight:bold;font-size:11px;'>{p_sign}₹{pnl_rs:,.0f} ({p_sign}{pnl_pct:.1f}%)</span>"
+        f"</div>"
+        f"<div class='ct-mini-sub'>"
+        f"<span style='color:#38bdf8;'>Buy: ₹{buy_p:.1f}</span> &nbsp;→&nbsp; "
+        f"<span style='color:{p_col};'>Sell: ₹{sell_p:.1f}</span> &nbsp;|&nbsp; "
+        f"<span style='color:#ffd700;'>Now: ₹{cur_ltp:.1f} <span style='color:{ps_col};'>({post_sell_pct:+.1f}%)</span></span>"
+        f"</div>"
+        f"<svg width='100%' height='{H_svg}' viewBox='0 0 {W} {H_svg}' preserveAspectRatio='none' "
+        f"style='background:#0b0e14;display:block;border-radius:4px;border:1px solid #21262d;'>"
+        + "".join(elems)
+        + "</svg></div>"
+    )
+
+
 def render_closed_trades_table(df_closed):
-    if df_closed.empty: return "<div style='padding:20px; text-align:center; color:#8b949e; border:1px dashed #30363d; border-radius:8px;'>No closed trades yet. Sell a stock to book P&L!</div>"
-    
-    html = f'<table class="term-table"><thead><tr><th colspan="8" style="background-color:#4a148c; color:white; text-align:left; padding-left:10px;">📜 CLOSED TRADES (TRADE BOOK & P&L)</th></tr><tr style="background-color: #21262d;"><th style="width:12%; text-align:left;">BUY DATE</th><th style="width:12%; text-align:left;">SELL DATE</th><th style="width:14%; text-align:left;">STOCK</th><th style="width:8%;">QTY</th><th style="width:13%;">BUY AVG</th><th style="width:13%;">SELL AVG</th><th style="width:15%;">REALIZED P&L (₹)</th><th style="width:13%;">P&L %</th></tr></thead><tbody>'
-    
-    total_realized_pnl = 0
+    if df_closed.empty:
+        return "<div style='padding:20px; text-align:center; color:#8b949e; border:1px dashed #30363d; border-radius:8px;'>No closed trades yet. Sell a stock to book P&L!</div>"
+
+    # Unique symbols annitiki okesari 1Y daily chart data fetch (cached 30 min)
+    valid_syms = tuple(sorted({
+        str(s).upper().strip()
+        for s in df_closed.get("Symbol", []).tolist()
+        if pd.notna(s) and str(s).strip() != ""
+    }))
+    chart_map = _fetch_closed_trades_chart_data(valid_syms)
+
+    css = """
+    <style>
+    div[data-testid="stExpanderDetails"]:has(.ct-table),
+    div[data-testid="stMarkdownContainer"]:has(.ct-table),
+    .ct-table, .ct-table tbody, .ct-table tr {
+        overflow: visible !important;
+    }
+    .ct-table td.ct-sym-cell {
+        overflow: visible !important;
+        position: relative !important;
+    }
+    .ct-table td.ct-sym-cell:hover {
+        z-index: 99999 !important;
+    }
+    .ct-hover-wrap {
+        position: relative;
+        display: inline-block;
+        cursor: pointer;
+    }
+    .ct-sym-label {
+        border-bottom: 1px dashed rgba(88, 166, 255, 0.7);
+        padding-bottom: 1px;
+        transition: color 0.15s;
+    }
+    .ct-hover-wrap:hover .ct-sym-label {
+        color: #58a6ff !important;
+        border-bottom: 1px solid #58a6ff;
+    }
+    .ct-mini-pop {
+        display: none;
+        position: absolute;
+        left: calc(100% + 10px);
+        width: 378px;
+        z-index: 999999;
+        pointer-events: auto;
+    }
+    /* Mouse stock name nundi popup meedaki velletappudu flicker avvakunda bridge */
+    .ct-mini-pop::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: -14px;
+        width: 14px;
+        height: 100%;
+    }
+    .ct-pop-top { top: -8px; }
+    .ct-pop-mid { top: 50%; transform: translateY(-50%); }
+    .ct-pop-bot { bottom: -8px; }
+    .ct-hover-wrap:hover .ct-mini-pop,
+    .ct-mini-pop:hover {
+        display: block !important;
+    }
+    .ct-mini-card {
+        background: #0d1117;
+        border: 1.5px solid #38bdf8;
+        border-radius: 8px;
+        padding: 8px 9px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.92);
+        text-align: left;
+        white-space: normal;
+    }
+    .ct-mini-hdr {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 3px;
+        padding-bottom: 3px;
+        border-bottom: 1px solid #21262d;
+    }
+    .ct-mini-sub {
+        font-size: 10px;
+        font-family: monospace;
+        margin-bottom: 5px;
+        color: #c9d1d9;
+    }
+    </style>
+    """
+
+    html = css + (
+        '<table class="term-table ct-table"><thead>'
+        '<tr><th colspan="8" style="background-color:#4a148c; color:white; text-align:left; padding-left:10px;">'
+        '📜 CLOSED TRADES (TRADE BOOK & P&L) — Hover on Stock Name for Mini Chart</th></tr>'
+        '<tr style="background-color: #21262d;">'
+        '<th style="width:12%; text-align:left;">BUY DATE</th>'
+        '<th style="width:12%; text-align:left;">SELL DATE</th>'
+        '<th style="width:14%; text-align:left;">STOCK</th>'
+        '<th style="width:8%;">QTY</th>'
+        '<th style="width:13%;">BUY AVG</th>'
+        '<th style="width:13%;">SELL AVG</th>'
+        '<th style="width:15%;">REALIZED P&L (₹)</th>'
+        '<th style="width:13%;">P&L %</th>'
+        '</tr></thead><tbody>'
+    )
+
+    total_realized_pnl = 0.0
+    n_rows = len(df_closed)
+
     for i, (_, row) in enumerate(df_closed.iterrows()):
         bg_class = "row-dark" if i % 2 == 0 else "row-light"
-        sym_raw = row.get('Symbol', '')
-        sym = '' if pd.isna(sym_raw) else str(sym_raw)
-        
-        try: qty = int(float(row.get('Quantity', 0)))
+        sym_raw = row.get("Symbol", "")
+        sym = "" if pd.isna(sym_raw) else str(sym_raw).upper().strip()
+
+        try: qty = int(float(row.get("Quantity", 0)))
         except: qty = 0
-        try: buy_p = float(row.get('Buy_Price', 0))
+        try: buy_p = float(row.get("Buy_Price", 0))
         except: buy_p = 0.0
-        try: sell_p = float(row.get('Sell_Price', 0))
+        try: sell_p = float(row.get("Sell_Price", 0))
         except: sell_p = 0.0
-        try: pnl_rs = float(row.get('PnL_Rs', 0))
+        try: pnl_rs = float(row.get("PnL_Rs", 0))
         except: pnl_rs = 0.0
-        try: pnl_pct = float(row.get('PnL_Pct', 0))
+        try: pnl_pct = float(row.get("PnL_Pct", 0))
         except: pnl_pct = 0.0
-        
+
         total_realized_pnl += pnl_rs
         p_color = "text-green" if pnl_rs >= 0 else "text-red"
         p_sign = "+" if pnl_rs > 0 else ""
-        
-        buy_date_val = str(row.get("Buy_Date", "-"))
-        if buy_date_val in ["nan", "NaN", ""]: buy_date_val = "-"
-        sell_date_val = str(row.get("Sell_Date", "-"))
-        
-        html += f'<tr class="{bg_class}"><td style="text-align:left;">{buy_date_val}</td><td style="text-align:left;">{sell_date_val}</td><td class="t-symbol {p_color}" style="text-align:left;"><a href="https://in.tradingview.com/chart/?symbol=NSE:{sym}" target="_blank">{sym}</a></td><td>{qty}</td><td>{buy_p:.2f}</td><td>{sell_p:.2f}</td><td class="{p_color}">{p_sign}{pnl_rs:,.2f}</td><td class="{p_color}">{p_sign}{pnl_pct:.2f}%</td></tr>'
-        
+
+        buy_date_val = str(row.get("Buy_Date", "-")).strip()
+        if buy_date_val in ["nan", "NaN", ""]:
+            buy_date_val = "-"
+        sell_date_val = str(row.get("Sell_Date", "-")).strip()
+        if sell_date_val in ["nan", "NaN", ""]:
+            sell_date_val = "-"
+
+        # Top rows ki kinda, bottom rows ki paina open ayyela position adjust
+        if n_rows <= 3 or i < 2:
+            pop_pos_cls = "ct-pop-top"
+        elif i >= n_rows - 3:
+            pop_pos_cls = "ct-pop-bot"
+        else:
+            pop_pos_cls = "ct-pop-mid"
+
+        mini_svg = _build_closed_trade_hover_svg(
+            sym, chart_map.get(sym), buy_p, sell_p, buy_date_val, sell_date_val, pnl_rs, pnl_pct
+        )
+
+        html += (
+            f'<tr class="{bg_class}">'
+            f'<td style="text-align:left;">{buy_date_val}</td>'
+            f'<td style="text-align:left;">{sell_date_val}</td>'
+            f'<td class="t-symbol ct-sym-cell {p_color}" style="text-align:left;">'
+            f'<div class="ct-hover-wrap">'
+            f'<span class="ct-sym-label">{_html.escape(sym)}</span>'
+            f'<div class="ct-mini-pop {pop_pos_cls}">{mini_svg}</div>'
+            f'</div></td>'
+            f'<td>{qty}</td>'
+            f'<td>{buy_p:.2f}</td>'
+            f'<td>{sell_p:.2f}</td>'
+            f'<td class="{p_color}">{p_sign}{pnl_rs:,.2f}</td>'
+            f'<td class="{p_color}">{p_sign}{pnl_pct:.2f}%</td>'
+            f'</tr>'
+        )
+
     tot_color = "text-green" if total_realized_pnl >= 0 else "text-red"
     tot_sign = "+" if total_realized_pnl > 0 else ""
-    html += f'<tr class="port-total"><td colspan="6" style="text-align:right; padding-right:15px; font-size:13px;">NET REALIZED P&L:</td><td colspan="2" class="{tot_color}" style="font-size:14px; text-align:center;">{tot_sign}₹{total_realized_pnl:,.2f}</td></tr>'
-    html += "</tbody></table>"
+    html += (
+        f'<tr class="port-total">'
+        f'<td colspan="6" style="text-align:right; padding-right:15px; font-size:13px;">NET REALIZED P&L:</td>'
+        f'<td colspan="2" class="{tot_color}" style="font-size:14px; text-align:center;">{tot_sign}₹{total_realized_pnl:,.2f}</td>'
+        f'</tr></tbody></table>'
+    )
     return html
-
 # --- 6. FETCH DATA ---
 
 df = fetch_all_data()
