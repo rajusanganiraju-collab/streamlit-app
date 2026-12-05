@@ -8233,7 +8233,7 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
     except Exception:
         return fig, None
 
-def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row=None, rc=None):
+def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row=None, rc=None, timeframe="Daily Chart"):
     """Legendary & Swing Strategies kosam Daily Swing BUY/SELL, SL & TGT ni lock chesi Daily, Weekly & Intraday (5m) annitlo chupistundi."""
     try:
         if fig is None or df_chart is None or df_chart.empty or row is None:
@@ -8321,27 +8321,65 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
         sl_pct = abs(entry_p - sl_p) / max(entry_p, 1.0) * 100.0
         tg_pct = abs(tgt_p - entry_p) / max(entry_p, 1.0) * 100.0
 
-        fig.add_hline(
-            y=entry_p, line_dash="dot", line_color=ent_col, line_width=1.1,
-            annotation_text=f"{'BUY' if is_b else 'SELL'} ₹{entry_p:.1f}",
-            annotation_position="top left",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor=ent_col, **rc_kw
-        )
-        fig.add_hline(
-            y=sl_p, line_dash="dot", line_color="#ff5252", line_width=1.1,
-            annotation_text=f"SL ₹{sl_p:.1f} (-{sl_pct:.1f}%)",
-            annotation_position="bottom left" if is_b else "top left",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor="#ff6b6b", **rc_kw
-        )
-        fig.add_hline(
-            y=tgt_p, line_dash="dot", line_color="#00e676", line_width=1.1,
-            annotation_text=f"TGT ₹{tgt_p:.1f} (+{tg_pct:.1f}%)",
-            annotation_position="top right" if is_b else "bottom right",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor="#00e676", **rc_kw
-        )
+        is_5m = (timeframe == "Intraday (5m)")
+        c_low = float(df_chart["Low"].min())
+        c_high = float(df_chart["High"].max())
+        c_pad = max((c_high - c_low) * 0.25, entry_p * 0.008)
+
+        # 1. BUY / SELL Line (5m range lo unte dotted line, lekapote badge)
+        if (not is_5m) or ((c_low - c_pad) <= entry_p <= (c_high + c_pad)):
+            fig.add_hline(
+                y=entry_p, line_dash="dot", line_color=ent_col, line_width=1.1,
+                annotation_text=f"{'BUY' if is_b else 'SELL'} ₹{entry_p:.1f}",
+                annotation_position="top left",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor=ent_col, **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=f"{'BUY' if is_b else 'SELL'} ₹{entry_p:.1f}",
+                xref="paper", yref="paper", x=0.50, y=0.02,
+                xanchor="center", yanchor="bottom", showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor=ent_col, borderpad=2
+            )
+
+        # 2. SL Line (5m lo dooram unte bottom-left badge -> candles shrink avvavu)
+        if (not is_5m) or ((c_low - c_pad) <= sl_p <= (c_high + c_pad)):
+            fig.add_hline(
+                y=sl_p, line_dash="dot", line_color="#ff5252", line_width=1.1,
+                annotation_text=f"SL ₹{sl_p:.1f} (-{sl_pct:.1f}%)",
+                annotation_position="bottom left" if is_b else "top left",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor="#ff6b6b", **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=f"SL ₹{sl_p:.1f} (-{sl_pct:.1f}%)",
+                xref="paper", yref="paper", x=0.01, y=0.02,
+                xanchor="left", yanchor="bottom", showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor="#ff6b6b", borderpad=2
+            )
+
+        # 3. TGT Line (5m lo dooram unte bottom-right badge -> title overlap & shrink undavu)
+        if (not is_5m) or ((c_low - c_pad) <= tgt_p <= (c_high + c_pad)):
+            fig.add_hline(
+                y=tgt_p, line_dash="dot", line_color="#00e676", line_width=1.1,
+                annotation_text=f"TGT ₹{tgt_p:.1f} (+{tg_pct:.1f}%)",
+                annotation_position="top right" if is_b else "bottom right",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor="#00e676", **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=f"TGT ₹{tgt_p:.1f} (+{tg_pct:.1f}%)",
+                xref="paper", yref="paper", x=0.99, y=0.02,
+                xanchor="right", yanchor="bottom", showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor="#00e676", borderpad=2
+            )
+
         return fig, lz
     except Exception:
         return fig, None
@@ -11507,12 +11545,12 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 and str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈")
             ):
                 fig, _leg_z = apply_legendary_levels_to_daily_chart(
-                    fig, df_chart=df_chart, sym=display_sym,
-                    strat_name=str(_si or ""), row=row, rc=rc
-                )
-                if _leg_z:
-                    min_val = min(min_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
-                    max_val = max(max_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
+                  fig, df_chart=df_chart, sym=display_sym,
+                  strat_name=str(_si or ""), row=row, rc=rc, timeframe=timeframe
+              )
+              if _leg_z and timeframe != "Intraday (5m)":
+                  min_val = min(min_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
+                  max_val = max(max_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
             t_step = max(1, n_bars // 4)
             _y_rng_final = [min_val - (y_padding * 1.45), max_val + (y_padding * 2.6)]
 
