@@ -10800,6 +10800,793 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         "</tr></thead><tbody>" + led_html + "</tbody></table>",
         unsafe_allow_html=True
     )
+# =========================================================
+# 🏆 LEGENDARY STRATEGY — SWING PROFIT, SL/TGT & GOOGLE SHEET ANALYTICS
+# =========================================================
+_LEG_COLS = [
+    "Entry_Date", "Strategy", "Symbol", "Side",
+    "Entry", "SL", "Target", "Live_LTP", "Exit_Date",
+    "Days_Held", "Status", "Outcome", "PnL_Pct"
+]
+
+
+@st.cache_resource(show_spinner=False)
+def init_leg_strat_sheet():
+    """Trading_DB Google Sheet lo Legendary_Swing_Tracker tab auto-create/connect chestundi."""
+    try:
+        sh = port_ws.spreadsheet
+        try:
+            ws = sh.worksheet("Legendary_Swing_Tracker")
+        except Exception:
+            ws = sh.add_worksheet(title="Legendary_Swing_Tracker", rows=2000, cols=15)
+            ws.update([_LEG_COLS])
+        return ws
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_leg_strat_history():
+    try:
+        ws = init_leg_strat_sheet()
+        if ws is None:
+            return pd.DataFrame(columns=_LEG_COLS)
+        recs = ws.get_all_records()
+        df_h = pd.DataFrame(recs) if recs else pd.DataFrame(columns=_LEG_COLS)
+        for c in _LEG_COLS:
+            if c not in df_h.columns:
+                df_h[c] = ""
+        return df_h[_LEG_COLS]
+    except Exception:
+        return pd.DataFrame(columns=_LEG_COLS)
+
+
+def _delete_leg_strat_from_sheet(target_date, target_strat=None, target_sym=None):
+    """Legendary_Swing_Tracker Google Sheet nundi direct ga live rows delete chestundi."""
+    t_date = str(target_date).strip()[:10]
+    t_strat = str(target_strat).strip() if target_strat else None
+    t_sym = str(target_sym).upper().strip() if target_sym else None
+    try:
+        ws = init_leg_strat_sheet()
+        if ws is None:
+            st.error("⚠️ Legendary_Swing_Tracker sheet connect avvaledu!")
+            return
+        vals = ws.get_all_values()
+        if not vals or len(vals) <= 1:
+            load_leg_strat_history.clear()
+            return
+
+        hdr = vals[0]
+        keep_rows = [_LEG_COLS]
+        for r in vals[1:]:
+            if not r or not any(str(x).strip() for x in r):
+                continue
+            rd = {hdr[i]: (r[i] if i < len(r) else "") for i in range(len(hdr))}
+            raw_d = str(rd.get("Entry_Date", "")).strip()
+            dt_norm = raw_d[:10]
+            try:
+                dp = pd.to_datetime(raw_d, errors="coerce")
+                if pd.notna(dp):
+                    dt_norm = dp.strftime("%Y-%m-%d")
+            except Exception:
+                pass
+            is_d = (dt_norm == t_date) or (raw_d[:10] == t_date)
+            if t_sym and t_strat:
+                should_del = is_d and (str(rd.get("Strategy", "")).strip() == t_strat) and (str(rd.get("Symbol", "")).upper().strip() == t_sym)
+            else:
+                should_del = is_d
+            if not should_del:
+                keep_rows.append([rd.get(c, "") for c in _LEG_COLS])
+
+        ws.clear()
+        try:
+            ws.update(range_name="A1", values=keep_rows, value_input_option="RAW")
+        except TypeError:
+            ws.update("A1", keep_rows, value_input_option="RAW")
+        load_leg_strat_history.clear()
+        _SS["leg_sheet_sig"] = None
+    except Exception as e:
+        st.error(f"⚠️ Delete failed: {e}")
+
+
+def _calc_delivery_charges(buy_val, sell_val, is_closed=True):
+    """Estimated NSE Equity Delivery (CNC) charges (STT 0.1% both sides + NSE txn + SEBI + Stamp + GST + DP fee)."""
+    if buy_val <= 0 or sell_val <= 0:
+        return 0.0
+    turnover = buy_val + sell_val
+    stt = round(turnover * 0.001)
+    exch_txn = turnover * 0.0000307
+    sebi_fee = turnover * 0.000001
+    stamp_duty = round(buy_val * 0.00015)
+    gst = 0.18 * (exch_txn + sebi_fee)
+    dp_fee = 15.93 if is_closed else 0.0
+    return round(stt + exch_txn + sebi_fee + stamp_duty + gst + dp_fee, 2)
+
+
+def _calc_leg_entry_sl_tgt(row_dict, strat_name):
+    """apply_legendary_levels_to_daily_chart rules prakaram exact Swing Entry, SL & Target calculate chestundi."""
+    strat_u = str(strat_name or "").upper()
+    is_sell = any(k in strat_u for k in ("🔴", "52WL", "SELL", "DOWN", "STAGE 4"))
+    is_b = not is_sell
+
+    ltp = float(row_dict.get("P", 0) or 0)
+    if ltp <= 0:
+        return None
+    atr = float(row_dict.get("ATR", 0) or 0)
+    if atr <= 0:
+        atr = max(ltp * 0.025, 1.0)
+
+    ema20 = float(row_dict.get("EMA20", 0) or 0)
+    sma20 = float(row_dict.get("SMA20", 0) or 0)
+    sma50 = float(row_dict.get("SMA50", 0) or 0)
+    sma150 = float(row_dict.get("SMA150", 0) or 0)
+    box_top = float(row_dict.get("Box_Top20", 0) or 0)
+    box_bot = float(row_dict.get("Box_Bot20", 0) or 0)
+    h52 = float(row_dict.get("High52W", 0) or 0)
+    l52 = float(row_dict.get("Low52W", 0) or 0)
+
+    entry_p = round(ltp, 2)
+    if is_b:
+        if "DARVAS" in strat_u and box_top > 0 and box_bot > 0:
+            entry_p = round(max(ltp, box_top) if "BREAKOUT" in strat_u else ltp, 2)
+            raw_sl = box_bot
+            rr_mult = 2.5
+        elif "VCP" in strat_u:
+            raw_sl = max(box_bot, entry_p - 1.5 * atr) if box_bot > 0 else (entry_p - 1.5 * atr)
+            rr_mult = 2.5
+        elif "HOLY GRAIL" in strat_u and ema20 > 0:
+            raw_sl = ema20 - (0.5 * atr)
+            rr_mult = 2.5
+        elif "RSI(2)" in strat_u:
+            raw_sl = entry_p - (1.5 * atr)
+            rr_mult = 1.8
+        elif "STAGE 2" in strat_u:
+            raw_sl = (sma50 - 0.5 * atr) if (sma50 > 0 and sma50 < entry_p) else (entry_p - 2.0 * atr)
+            rr_mult = 3.0
+        elif "ZANGER" in strat_u:
+            raw_sl = entry_p - (1.5 * atr)
+            rr_mult = 3.0
+        elif "KING" in strat_u or "SMA BASE" in strat_u:
+            sup_ma = sma50 if (sma50 > 0 and sma50 <= entry_p * 1.02) else (sma150 if sma150 > 0 else entry_p - 1.5 * atr)
+            raw_sl = sup_ma - (0.5 * atr)
+            rr_mult = 2.5
+        else:
+            raw_sl = entry_p - (1.5 * atr)
+            rr_mult = 2.5
+
+        risk = float(np.clip(entry_p - raw_sl, entry_p * 0.02, entry_p * 0.08))
+        sl_p = round(entry_p - risk, 2)
+        tgt_p = round(entry_p + (risk * rr_mult), 2)
+        if "RSI(2)" in strat_u and sma20 > entry_p * 1.02:
+            tgt_p = round(sma20, 2)
+        elif ("HOLY GRAIL" in strat_u or "52WH" in strat_u) and h52 > entry_p * 1.04:
+            tgt_p = round(max(tgt_p, h52), 2)
+    else:
+        risk = float(np.clip(1.5 * atr, entry_p * 0.02, entry_p * 0.08))
+        sl_p = round(entry_p + risk, 2)
+        tgt_p = round(entry_p - (risk * 2.5), 2)
+        if l52 > 0 and l52 < entry_p * 0.96:
+            tgt_p = round(min(tgt_p, l52), 2)
+
+    return {"Side": "BUY" if is_b else "SELL", "Entry": entry_p, "SL": sl_p, "Target": tgt_p}
+
+
+def _scan_today_legendary_picks(df_univ, cap_per_strat=8):
+    """Anni Legendary Swing strategies ni independent ga scan chesi top picks return chestundi."""
+    if df_univ is None or df_univ.empty:
+        return []
+    df_f = df_univ.drop_duplicates(subset=["T"]).copy()
+    has_h = (df_f["SMA200"] > 0) & (df_f["SMA150"] > 0)
+    min_c1 = (df_f["P"] > df_f["SMA150"]) & (df_f["P"] > df_f["SMA200"])
+    min_c2 = (df_f["SMA50"] > df_f["SMA150"]) & (df_f["SMA150"] > df_f["SMA200"])
+    min_c3 = df_f["SMA200"] > df_f["SMA200_20D"]
+    min_c4 = df_f["P"] > df_f["SMA50"]
+    min_c5 = (df_f["P"] >= df_f["Low52W"] * 1.30) & (df_f["P"] >= df_f["High52W"] * 0.75)
+    vcp_base = has_h & min_c1 & min_c2 & min_c3 & min_c4 & min_c5
+
+    picks = []
+
+    def _push(sub_df, strat_lbl, score_col="_lsc"):
+        if sub_df is None or sub_df.empty:
+            return
+        for _, rr in sub_df.sort_values(by=score_col, ascending=False).head(cap_per_strat).iterrows():
+            lv = _calc_leg_entry_sl_tgt(rr.to_dict(), strat_lbl)
+            if lv:
+                picks.append({"Strategy": strat_lbl, "Symbol": str(rr["T"]).upper().strip(), **lv})
+
+    # 1. 🏦 Inst Accumulation
+    del_res = fetch_nse_delivery_pct()
+    del_map = del_res[0] if isinstance(del_res, tuple) else del_res
+    ud_s = pd.to_numeric(df_f.get("UD_Vol_Ratio", 1.0), errors="coerce").fillna(1.0)
+    acc_s = pd.to_numeric(df_f.get("Inst_Acc_Days", 0), errors="coerce").fillna(0).astype(int)
+    pp_s = df_f["Pocket_Pivot"].fillna(False).astype(bool) if "Pocket_Pivot" in df_f.columns else pd.Series(False, index=df_f.index)
+    rs20_s = pd.to_numeric(df_f.get("RS_20D", 0.0), errors="coerce").fillna(0.0)
+    del_s = df_f["T"].map(lambda s: float(del_map.get(str(s).strip().upper(), 0.0))).astype(float)
+    s1 = df_f[has_h & (df_f["P"] > df_f["SMA50"]) & (df_f["P"] > df_f["SMA200"]) & (df_f["Pullback_52W"] <= 22.0) & (rs20_s > 0) & (ud_s >= 1.30) & ((acc_s >= 2) | pp_s | (del_s >= 55.0))].copy()
+    if not s1.empty:
+        s1["_lsc"] = ud_s.loc[s1.index] * 5 + acc_s.loc[s1.index] * 2 + rs20_s.loc[s1.index] * 0.5
+        _push(s1, "🏦 Inst Accumulation")
+
+    # 2. 📈 Minervini VCP
+    s2 = df_f[vcp_base].copy()
+    if not s2.empty:
+        s2["_lsc"] = (25.0 - s2["Pullback_52W"]) + np.where(s2["VCP_Contract"], 5, 0) + np.where(s2["VCP_Vol_Dry"], 4, 0)
+        _push(s2, "📈 Minervini VCP")
+
+    # 3. 📉 Strict VCP
+    s3 = df_f[vcp_base & (df_f["VCP_Contract"] == True) & (df_f["VCP_Vol_Dry"] == True)].copy()
+    if not s3.empty:
+        s3["_lsc"] = 20.0 - ((s3["Box_Top20"] - s3["Box_Bot20"]) / (s3["Box_Bot20"] + 0.01) * 100)
+        _push(s3, "📉 Strict VCP")
+
+    # 4. 🧲 20-EMA Holy Grail
+    s4 = df_f[has_h & (df_f["P"] > df_f["SMA50"]) & (df_f["SMA50"] > df_f["SMA150"]) & (df_f["L"] <= df_f["EMA20"] * 1.015) & (df_f["P"] >= df_f["EMA20"] * 0.995) & (df_f["Day_C"] > 0)].copy()
+    if not s4.empty:
+        s4["_lsc"] = s4["VolX"] * 2 + s4["Day_C"]
+        _push(s4, "🧲 20-EMA Holy Grail")
+
+    # 5. 📉 RSI(2) Connors
+    s5 = df_f[has_h & (df_f["P"] > df_f["SMA200"]) & (df_f["P"] < df_f["SMA20"]) & ((df_f["RSI2"] <= 10.0) | ((df_f["RSI2"] <= 25.0) & (df_f["P"] > df_f["O"])))].copy()
+    if not s5.empty:
+        s5["_lsc"] = 30.0 - s5["RSI2"]
+        _push(s5, "📉 RSI(2) Connors")
+
+    # 6. 📦 Darvas Breakout & Modified
+    box_w = ((df_f["Box_Top20"] - df_f["Box_Bot20"]) / (df_f["Box_Bot20"] + 0.001)) <= 0.22
+    d_tr = has_h & min_c1 & min_c2 & min_c3 & (df_f["P"] >= df_f["High52W"] * 0.85) & box_w
+    s6a = df_f[d_tr & (df_f["P"] >= df_f["Box_Top20"] * 0.998) & (df_f["VolX"] >= 1.2)].copy()
+    if not s6a.empty:
+        s6a["_lsc"] = s6a["VolX"] * 3 + s6a["Day_C"]
+        _push(s6a, "📦 Darvas Breakout")
+    s6b = df_f[d_tr & (df_f["P"] >= df_f["Box_Top20"] * 0.975) & (df_f["P"] <= df_f["Box_Top20"] * 1.01)].copy()
+    if not s6b.empty:
+        s6b["_lsc"] = s6b["VolX"] * 2 + (25.0 - s6b["Pullback_52W"])
+        _push(s6b, "📦 Darvas Modified")
+
+    # 7. 📈 Weinstein Stage 2
+    s7 = df_f[has_h & (df_f["P"] > df_f["SMA150"]) & (df_f["SMA50"] > df_f["SMA150"]) & (df_f["SMA150"] > df_f["SMA150_20D"]) & (df_f["P"] <= df_f["SMA150"] * 1.20) & (df_f["P"] >= df_f["High52W"] * 0.75)].copy()
+    if not s7.empty:
+        s7["_lsc"] = ((s7["SMA150"] - s7["SMA150_20D"]) / (s7["SMA150_20D"] + 0.01)) * 200 + s7["VolX"]
+        _push(s7, "📈 Weinstein Stage 2")
+
+    # 8. 💥 Dan Zanger Explosion
+    c_pos = (df_f["P"] - df_f["L"]) / ((df_f["H"] - df_f["L"]) + 0.001)
+    s8 = df_f[has_h & (df_f["VolX"] >= 1.8) & min_c1 & min_c2 & (df_f["P"] >= df_f["High52W"] * 0.80) & (c_pos >= 0.70) & (df_f["P"] >= df_f["Box_Top20"] * 0.99)].copy()
+    if not s8.empty:
+        s8["_lsc"] = s8["VolX"] * 4
+        _push(s8, "💥 Dan Zanger")
+
+    # 9. 👑 King SMA Bounce
+    t_50 = (df_f["L"] <= df_f["SMA50"] * 1.02) & (df_f["P"] >= df_f["SMA50"] * 0.99)
+    t_150 = (df_f["L"] <= df_f["SMA150"] * 1.02) & (df_f["P"] >= df_f["SMA150"] * 0.99)
+    s9 = df_f[has_h & min_c2 & (t_50 | t_150) & (df_f["Day_C"] > 0)].copy()
+    if not s9.empty:
+        s9["_lsc"] = s9["Day_C"] * 2 + s9["VolX"] * 2
+        _push(s9, "👑 King SMA Bounce")
+
+    # 10. 🎯 52WH Pullback & 52WL Breakdown
+    s10b = df_f[has_h & (df_f["P"] > df_f["SMA200"]) & (df_f["Pullback_52W"] <= 15.0)].copy()
+    if not s10b.empty:
+        s10b["_lsc"] = 15.0 - s10b["Pullback_52W"]
+        _push(s10b, "🟢 52WH Pullback")
+    d52l = ((df_f["P"] - df_f["Low52W"]) / (df_f["Low52W"] + 0.01)) * 100.0
+    s10s = df_f[has_h & (df_f["P"] < df_f["SMA200"]) & (d52l <= 15.0)].copy()
+    if not s10s.empty:
+        s10s["_lsc"] = 15.0 - d52l.loc[s10s.index]
+        _push(s10s, "🔴 52WL Breakdown")
+
+    return picks
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _fetch_leg_daily_ohlc_batch(syms_tuple):
+    """Open swing trades ni verify cheyadaniki & Daily charts kosam 6M daily candles fetch chestundi."""
+    out = {}
+    tkrs = [f"{str(s).upper().strip()}.NS" for s in dict.fromkeys(syms_tuple) if str(s).strip()]
+    if not tkrs:
+        return out
+    try:
+        raw = yf.download(tkrs, period="6mo", interval="1d", progress=False, group_by="ticker", threads=8, timeout=15)
+        if raw is None or raw.empty:
+            return out
+        if len(tkrs) == 1:
+            d = raw.copy()
+            if isinstance(d.columns, pd.MultiIndex):
+                d.columns = d.columns.get_level_values(-1)
+            d = d.dropna(subset=["Open", "High", "Low", "Close"])
+            if not d.empty:
+                d.index = pd.to_datetime(d.index).tz_localize(None)
+                d["SMA_50"] = d["Close"].rolling(50).mean()
+                d["SMA_150"] = d["Close"].rolling(150).mean()
+                d["SMA_200"] = d["Close"].rolling(200).mean()
+                out[tkrs[0]] = d
+        elif isinstance(raw.columns, pd.MultiIndex):
+            lvl0 = set(raw.columns.get_level_values(0))
+            for t in tkrs:
+                if t in lvl0:
+                    d = raw[t].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+                    if not d.empty:
+                        d.index = pd.to_datetime(d.index).tz_localize(None)
+                        d["SMA_50"] = d["Close"].rolling(50).mean()
+                        d["SMA_150"] = d["Close"].rolling(150).mean()
+                        d["SMA_200"] = d["Close"].rolling(200).mean()
+                        out[t] = d
+    except Exception:
+        pass
+    return out
+
+
+def _sync_and_evaluate_legendary_sheet(df_univ, df_all_stocks, save_new=False):
+    """Existing ACTIVE swing trades ni Daily OHLC tho update chesi, kavalante today's new picks save chestundi."""
+    today_dt = now_ist().date()
+    today_str = today_dt.strftime("%Y-%m-%d")
+    df_h = load_leg_strat_history()
+    records = []
+    active_pairs = set()
+
+    if not df_h.empty:
+        for _, r in df_h.iterrows():
+            ed = str(r.get("Entry_Date", "")).strip()[:10]
+            st_n = str(r.get("Strategy", "")).strip()
+            sy_n = str(r.get("Symbol", "")).upper().strip()
+            if not ed or not st_n or not sy_n:
+                continue
+            oc = str(r.get("Outcome", "ACTIVE")).upper().strip() or "ACTIVE"
+            rec = {
+                "Entry_Date": ed, "Strategy": st_n, "Symbol": sy_n,
+                "Side": str(r.get("Side", "BUY")).upper().strip(),
+                "Entry": float(r.get("Entry", 0) or 0),
+                "SL": float(r.get("SL", 0) or 0),
+                "Target": float(r.get("Target", 0) or 0),
+                "Live_LTP": float(r.get("Live_LTP", 0) or 0),
+                "Exit_Date": str(r.get("Exit_Date", "")).strip(),
+                "Days_Held": int(float(r.get("Days_Held", 0) or 0)),
+                "Status": str(r.get("Status", "🟢 ACTIVE")).strip(),
+                "Outcome": oc,
+                "PnL_Pct": float(r.get("PnL_Pct", 0.0) or 0.0),
+            }
+            records.append(rec)
+            if oc == "ACTIVE":
+                active_pairs.add((st_n, sy_n))
+
+    changed = False
+    if save_new:
+        new_picks = _scan_today_legendary_picks(df_univ, cap_per_strat=8)
+        existing_today = {(r["Entry_Date"], r["Strategy"], r["Symbol"]) for r in records}
+        for pk in new_picks:
+            pair = (pk["Strategy"], pk["Symbol"])
+            if pair in active_pairs or (today_str, pk["Strategy"], pk["Symbol"]) in existing_today:
+                continue
+            records.append({
+                "Entry_Date": today_str, "Strategy": pk["Strategy"], "Symbol": pk["Symbol"],
+                "Side": pk["Side"], "Entry": pk["Entry"], "SL": pk["SL"], "Target": pk["Target"],
+                "Live_LTP": pk["Entry"], "Exit_Date": "-", "Days_Held": 0,
+                "Status": "🟢 ACTIVE (0d)" if pk["Side"] == "BUY" else "🔴 ACTIVE (0d)",
+                "Outcome": "ACTIVE", "PnL_Pct": 0.0,
+            })
+            active_pairs.add(pair)
+            changed = True
+
+    # Evaluate all ACTIVE trades against daily OHLC candles after Entry_Date
+    open_syms = tuple(sorted(list({r["Symbol"] for r in records if r["Outcome"] == "ACTIVE"})))
+    daily_map = _fetch_leg_daily_ohlc_batch(open_syms) if open_syms else {}
+    live_lu = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T")["P"].to_dict() if (df_all_stocks is not None and not df_all_stocks.empty) else {}
+
+    for rec in records:
+        if rec["Outcome"] != "ACTIVE":
+            continue
+        sym = rec["Symbol"]
+        is_b = (rec["Side"] == "BUY")
+        ent, sl, tg = rec["Entry"], rec["SL"], rec["Target"]
+        ed_ts = pd.to_datetime(rec["Entry_Date"], errors="coerce")
+        if pd.isna(ed_ts) or ent <= 0:
+            continue
+
+        d_df = daily_map.get(f"{sym}.NS")
+        cur_p = float(live_lu.get(sym, rec["Live_LTP"] or ent) or ent)
+        hit_oc, hit_dt = None, None
+
+        if d_df is not None and not d_df.empty:
+            d_post = d_df[d_df.index.date > ed_ts.date()]
+            if not d_post.empty:
+                for dt_i, bar in d_post.iterrows():
+                    hi_v, lo_v = float(bar["High"]), float(bar["Low"])
+                    hit_s = (lo_v <= sl) if is_b else (hi_v >= sl)
+                    hit_t = (hi_v >= tg) if is_b else (lo_v <= tg)
+                    if hit_s:
+                        hit_oc, hit_dt = "SL", dt_i.date()
+                        break
+                    if hit_t:
+                        hit_oc, hit_dt = "TGT", dt_i.date()
+                        break
+            if hit_oc is None and float(d_df["Close"].iloc[-1]) > 0:
+                cur_p = float(live_lu.get(sym, d_df["Close"].iloc[-1]) or d_df["Close"].iloc[-1])
+
+        if hit_oc == "TGT":
+            days_h = max(1, (hit_dt - ed_ts.date()).days)
+            exit_s = hit_dt.strftime("%Y-%m-%d")
+            pnl_p = ((tg - ent) / ent * 100.0) if is_b else ((ent - tg) / ent * 100.0)
+            rec.update({
+                "Live_LTP": round(tg, 2), "Exit_Date": exit_s, "Days_Held": days_h,
+                "Status": f"🎯 TGT HIT ({hit_dt.strftime('%d-%b')})", "Outcome": "TGT",
+                "PnL_Pct": round(pnl_p, 2)
+            })
+            changed = True
+        elif hit_oc == "SL":
+            days_h = max(1, (hit_dt - ed_ts.date()).days)
+            exit_s = hit_dt.strftime("%Y-%m-%d")
+            pnl_p = ((sl - ent) / ent * 100.0) if is_b else ((ent - sl) / ent * 100.0)
+            rec.update({
+                "Live_LTP": round(sl, 2), "Exit_Date": exit_s, "Days_Held": days_h,
+                "Status": f"🛑 SL HIT ({hit_dt.strftime('%d-%b')})", "Outcome": "SL",
+                "PnL_Pct": round(pnl_p, 2)
+            })
+            changed = True
+        else:
+            days_h = max(0, (today_dt - ed_ts.date()).days)
+            pnl_p = ((cur_p - ent) / ent * 100.0) if is_b else ((ent - cur_p) / ent * 100.0)
+            new_st = f"{'🟢' if is_b else '🔴'} ACTIVE ({days_h}d)"
+            if abs(rec["Live_LTP"] - cur_p) >= 0.5 or rec["Days_Held"] != days_h:
+                changed = True
+            rec.update({
+                "Live_LTP": round(cur_p, 2), "Days_Held": days_h,
+                "Status": new_st, "PnL_Pct": round(pnl_p, 2)
+            })
+
+    sig = (len(records), tuple((r["Entry_Date"], r["Strategy"], r["Symbol"], r["Outcome"], r["Days_Held"]) for r in records))
+    if changed and _SS.get("leg_sheet_sig") != sig:
+        try:
+            ws = init_leg_strat_sheet()
+            if ws is not None:
+                out_rows = [_LEG_COLS] + [[r.get(c, "") for c in _LEG_COLS] for r in records]
+                ws.clear()
+                try:
+                    ws.update(range_name="A1", values=out_rows, value_input_option="RAW")
+                except TypeError:
+                    ws.update("A1", out_rows, value_input_option="RAW")
+                load_leg_strat_history.clear()
+                _SS["leg_sheet_sig"] = sig
+        except Exception:
+            pass
+
+    return records
+
+
+def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", show_crosshair=False, show_vol=False):
+    """Legendary Swing Strategies Analytics: Google Sheet Sync + Leaderboard + Delivery Net P&L + Locked Daily Charts."""
+    if "del_leg_row" in st.query_params:
+        _raw = str(st.query_params["del_leg_row"])
+        st.query_params.clear()
+        _pts = _raw.split("|", 2)
+        if len(_pts) == 3:
+            _delete_leg_strat_from_sheet(_pts[0], _pts[1], _pts[2])
+            st.toast(f"🗑️ Deleted {_pts[2]} ({_pts[1]}) from Legendary_Swing_Tracker!", icon="✅")
+            st.rerun()
+
+    c1, c2, c3, c4, c5 = st.columns([1.75, 0.90, 0.90, 0.85, 1.00])
+    with c1:
+        st.markdown(
+            "<div style='font-size:14.5px; font-weight:800; color:#ffd700; padding-top:4px;'>"
+            "🏆 LEGENDARY SWING — STRATEGY PROFIT & SL/TGT ANALYTICS</div>",
+            unsafe_allow_html=True
+        )
+    with c2:
+        univ_pick = st.selectbox(
+            "Universe", ["F&O + Nifty 50", "Mid Cap 150", "Small Cap 250", "All NSE (500+)"],
+            index=0, key="leg_an_univ_sel", label_visibility="collapsed"
+        )
+    with c3:
+        period_mode = st.selectbox(
+            "Period", ["📊 All History", "📆 Last 7 Days", "📆 Last 30 Days", "📆 Last 90 Days", "📅 Single Entry Date"],
+            index=0, key="leg_an_period_sel", label_visibility="collapsed"
+        )
+    with c4:
+        cap_per_trade = st.selectbox(
+            "Capital/Trade", [50000, 100000, 200000, 500000],
+            index=1, format_func=lambda x: f"₹{x:,} / trade",
+            key="leg_an_cap_sel", label_visibility="collapsed"
+        )
+    with c5:
+        do_scan_save = st.button("💾 Scan & Save Today", key="leg_an_save_btn", width="stretch", help="Today's Legendary Swing setups ni Google Sheet lo lock chestundi")
+
+    if univ_pick == "Mid Cap 150":
+        u_set = set(MIDCAP_150)
+    elif univ_pick == "Small Cap 250":
+        u_set = set(SMALLCAP_250)
+    elif univ_pick == "All NSE (500+)":
+        u_set = set(NIFTY_50 + FNO_STOCKS + MIDCAP_150 + SMALLCAP_250)
+    else:
+        u_set = set(NIFTY_50 + FNO_STOCKS)
+
+    df_u = df_all_stocks[df_all_stocks["T"].isin(u_set)].copy()
+    if do_scan_save:
+        _SS["leg_sheet_sig"] = None
+    all_recs = _sync_and_evaluate_legendary_sheet(df_u, df_all_stocks, save_new=do_scan_save)
+    if do_scan_save:
+        st.toast("✅ Today's Legendary Swing Setups saved & Active trades updated in Google Sheet!", icon="🏆")
+
+    if not all_recs:
+        st.info("🏆 Inka Legendary_Swing_Tracker Google Sheet lo saved trades levu. Paina unna **'💾 Scan & Save Today'** button click cheste today's Legendary setups lock ayyi Google Sheet lo save avtayi.")
+        return
+
+    avail_dates = sorted(list(set(x["Entry_Date"] for x in all_recs)), reverse=True)
+    sel_date = avail_dates[0]
+    if period_mode == "📅 Single Entry Date":
+        dc1, dc2 = st.columns([3.2, 0.8], gap="small")
+        with dc1:
+            sel_date = st.selectbox("Entry Date", avail_dates, index=0, key="leg_an_dt_sel", label_visibility="collapsed")
+        with dc2:
+            if st.button(f"🗑️ Clear {sel_date}", key="btn_del_leg_dt", width="stretch"):
+                _delete_leg_strat_from_sheet(sel_date)
+                st.toast(f"🗑️ Cleared {sel_date} from Legendary_Swing_Tracker!", icon="✅")
+                st.rerun()
+        filtered = [x for x in all_recs if x["Entry_Date"] == sel_date]
+        period_lbl = f"{sel_date} (Single Date)"
+    elif period_mode == "📊 All History":
+        filtered = list(all_recs)
+        period_lbl = "All Swing History"
+    else:
+        d_back = 7 if "7 Days" in period_mode else (30 if "30 Days" in period_mode else 90)
+        cut = now_ist().date() - pd.Timedelta(days=d_back)
+        filtered = [x for x in all_recs if pd.notna(pd.to_datetime(x["Entry_Date"], errors="coerce")) and pd.to_datetime(x["Entry_Date"]).date() >= cut]
+        period_lbl = f"Last {d_back} Days"
+
+    if not filtered:
+        st.info("Ee period lo swing trades levu.")
+        return
+
+    norm_recs = []
+    for r in filtered:
+        d_r = dict(r)
+        ent = float(d_r["Entry"] or 0)
+        pnl_pct = float(d_r["PnL_Pct"] or 0)
+        qty = max(1, int(cap_per_trade // ent)) if ent > 0 else 0
+        is_cl = d_r["Outcome"] in ("TGT", "SL")
+        if qty > 0 and ent > 0:
+            ent_v = qty * ent
+            gross_rs = ent_v * (pnl_pct / 100.0)
+            buy_v, sell_v = (ent_v, max(0.0, ent_v + gross_rs)) if d_r["Side"] == "BUY" else (max(0.0, ent_v - gross_rs), ent_v)
+            chg_rs = _calc_delivery_charges(buy_v, sell_v, is_closed=is_cl)
+            net_rs = gross_rs - chg_rs
+        else:
+            gross_rs = chg_rs = net_rs = 0.0
+        d_r["_qty"], d_r["_gross"], d_r["_charges"], d_r["_net"] = qty, gross_rs, chg_rs, net_rs
+        norm_recs.append(d_r)
+
+    tot_n = len(norm_recs)
+    tgt_n = sum(1 for x in norm_recs if x["Outcome"] == "TGT")
+    sl_n = sum(1 for x in norm_recs if x["Outcome"] == "SL")
+    act_n = max(0, tot_n - tgt_n - sl_n)
+    cl_n = tgt_n + sl_n
+    wr_all = (tgt_n / cl_n * 100.0) if cl_n > 0 else 0.0
+    tot_gross = sum(x["_gross"] for x in norm_recs)
+    tot_chg = sum(x["_charges"] for x in norm_recs)
+    tot_net = sum(x["_net"] for x in norm_recs)
+    gp = sum(x["_net"] for x in norm_recs if x["_net"] > 0)
+    gl = abs(sum(x["_net"] for x in norm_recs if x["_net"] < 0))
+    pf_all = round(gp / gl, 2) if gl > 0 else (9.99 if gp > 0 else 0.0)
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("🏆 Total Swing Trades", f"{tot_n}", delta=f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
+    k2.metric("🎯 Target Hit", f"{tgt_n}", delta=f"Win Rate: {wr_all:.0f}%" if cl_n > 0 else "Running")
+    k3.metric("🛑 SL Hit", f"{sl_n}", delta=f"Profit Factor: {pf_all:.2f}x")
+    k4.metric("⚡ Open / Active", f"{act_n}")
+    k5.metric("💰 Est. Net P&L (CNC)", f"₹{tot_net:+,.0f}", delta=f"Gross: ₹{tot_gross:+,.0f} | Fees: -₹{tot_chg:,.0f}")
+
+    # Strategy-wise aggregation
+    st_map = {}
+    for x in norm_recs:
+        sn = x["Strategy"]
+        g = st_map.setdefault(sn, {"Strategy": sn, "Total": 0, "TGT": 0, "SL": 0, "ACT": 0, "Gross": 0.0, "Charges": 0.0, "Net": 0.0, "W": 0.0, "L": 0.0})
+        g["Total"] += 1
+        if x["Outcome"] == "TGT": g["TGT"] += 1
+        elif x["Outcome"] == "SL": g["SL"] += 1
+        else: g["ACT"] += 1
+        g["Gross"] += x["_gross"]; g["Charges"] += x["_charges"]; g["Net"] += x["_net"]
+        if x["_net"] > 0: g["W"] += x["_net"]
+        elif x["_net"] < 0: g["L"] += abs(x["_net"])
+
+    strat_rows = []
+    for g in st_map.values():
+        cl = g["TGT"] + g["SL"]
+        g["WinRate"] = round(g["TGT"] / cl * 100.0, 1) if cl > 0 else 0.0
+        g["PF"] = round(g["W"] / g["L"], 2) if g["L"] > 0 else (9.99 if g["W"] > 0 else 0.0)
+        strat_rows.append(g)
+    strat_rows.sort(key=lambda r: (r["Net"], r["WinRate"], r["TGT"]), reverse=True)
+
+    # =========================================================
+    # 📈 CHART MODE: LOCKED DAILY CHARTS (ENTRY DATE + BUY/SL/TGT)
+    # =========================================================
+    if view_mode == "Chart 📈":
+        _ch_dates = sorted(list(set(x["Entry_Date"] for x in norm_recs)), reverse=True)
+        _dt_opts = [f"📅 All Dates ({len(_ch_dates)} Days)"] + _ch_dates if period_mode != "📅 Single Entry Date" else [sel_date]
+        fc0, fc1, fc2, fc3, fc4 = st.columns([1.05, 1.25, 0.85, 0.70, 0.65], gap="small")
+        with fc0:
+            ch_dt = st.selectbox("📅 Entry Date", _dt_opts, index=0, key="leg_ch_dt")
+        with fc1:
+            ch_st = st.selectbox("🏆 Strategy (#1 First)", [r["Strategy"] for r in strat_rows] + ["All Strategies (Unique)"], index=0, key="leg_ch_st")
+        with fc2:
+            ch_out = st.selectbox("Outcome", ["All Outcomes", "⚡ Active Only", "🎯 TGT Hit Only", "🛑 SL Hit Only"], key="leg_ch_out")
+        with fc3:
+            ch_sd = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="leg_ch_sd")
+        with fc4:
+            ch_lim = st.selectbox("Limit", [16, 24, 36, 48], index=1, format_func=lambda n: f"Top {n}", key="leg_ch_lim")
+
+        _dts = _ch_dates if str(ch_dt).startswith("📅 All Dates") else [str(ch_dt)[:10]]
+        sel_recs = [x for x in norm_recs if x["Entry_Date"] in _dts]
+        if ch_st != "All Strategies (Unique)":
+            sel_recs = [x for x in sel_recs if x["Strategy"] == ch_st]
+        if ch_out == "⚡ Active Only":
+            sel_recs = [x for x in sel_recs if x["Outcome"] == "ACTIVE"]
+        elif ch_out == "🎯 TGT Hit Only":
+            sel_recs = [x for x in sel_recs if x["Outcome"] == "TGT"]
+        elif ch_out == "🛑 SL Hit Only":
+            sel_recs = [x for x in sel_recs if x["Outcome"] == "SL"]
+        if ch_sd == "🟢 BUY":
+            sel_recs = [x for x in sel_recs if x["Side"] == "BUY"]
+        elif ch_sd == "🔴 SELL":
+            sel_recs = [x for x in sel_recs if x["Side"] == "SELL"]
+
+        if not sel_recs:
+            st.info("Ee filter ki matching swing charts levu.")
+            return
+
+        sel_recs.sort(key=lambda x: (x["Entry_Date"], x["_net"]), reverse=True)
+        if ch_st == "All Strategies (Unique)":
+            _u_m = {}
+            for r in sel_recs:
+                if r["Symbol"] not in _u_m:
+                    _u_m[r["Symbol"]] = r
+            sel_recs = list(_u_m.values())
+        sel_recs = sel_recs[:ch_lim]
+
+        daily_dict = _fetch_leg_daily_ohlc_batch(tuple(r["Symbol"] for r in sel_recs))
+        daily_100 = {k: v.tail(100).copy() for k, v in daily_dict.items() if v is not None and not v.empty}
+        lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
+
+        buy_rows, sell_rows = [], []
+        for r in sel_recs:
+            sym = r["Symbol"]
+            ft = f"{sym}.NS"
+            if ft not in daily_100:
+                continue
+            br = dict(lu_all.get(sym, {}))
+            br["T"], br["Fetch_T"] = sym, ft
+            br["P"] = float(r["Live_LTP"] or br.get("P", r["Entry"]))
+            br["Day_C"] = float(r["PnL_Pct"])
+            short_s = str(r["Strategy"]).split(" ", 1)[-1][:12]
+            br["Strategy_Icon"] = f"{r['Entry_Date'][5:]} {short_s}"
+            br["Alert_Date"] = r["Entry_Date"]
+            br["Alert_Time"] = ""
+            br["Alert_Side"] = r["Side"]
+            br["Alert_Entry"] = r["Entry"]
+            br["Alert_SL"] = r["SL"]
+            br["Alert_TGT"] = r["Target"]
+            br["Alert_Status"] = r["Status"]
+            (buy_rows if r["Side"] == "BUY" else sell_rows).append(br)
+
+        if buy_rows:
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:8px 0 4px 0; color:#3fb950;'>🟢 BUY Locked Swing Daily Charts ({len(buy_rows)})</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(buy_rows), True, f"leg_an_chart_b_{ch_dt}", "Daily Chart", daily_100, show_crosshair, show_vol)
+        if sell_rows:
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:10px 0 4px 0; color:#f85149;'>🔴 SELL Locked Swing Daily Charts ({len(sell_rows)})</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(sell_rows), True, f"leg_an_chart_s_{ch_dt}", "Daily Chart", daily_100, show_crosshair, show_vol)
+        return
+
+    # =========================================================
+    # 📊 HEAT MAP MODE: CHARTS + LEADERBOARD + LEDGER
+    # =========================================================
+    ch1, ch2, ch3 = st.columns([1.35, 1.25, 0.85], gap="small")
+    with ch1:
+        s_asc = list(reversed(strat_rows))
+        fig_p = go.Figure(go.Bar(
+            x=[round(r["Net"], 0) for r in s_asc], y=[r["Strategy"] for r in s_asc], orientation="h",
+            marker_color=["#22c55e" if r["Net"] >= 0 else "#ef4444" for r in s_asc],
+            text=[f"₹{r['Net']:+,.0f} ({r['WinRate']:.0f}% WR)" for r in s_asc], textposition="auto",
+            textfont=dict(size=9.5, color="#ffffff")
+        ))
+        fig_p.add_vline(x=0, line_dash="dot", line_color="#475569", line_width=1)
+        fig_p.update_layout(
+            title=dict(text=f"🏆 Swing Strategy Net P&L — {period_lbl}", font=dict(size=12.5, color="#ffd700")),
+            height=285, margin=dict(l=8, r=10, t=34, b=20), paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+            xaxis=dict(showgrid=True, gridcolor="#1e293b", tickprefix="₹", tickfont=dict(color="#9ca3af", size=9.5)),
+            yaxis=dict(showgrid=False, tickfont=dict(color="#e6edf3", size=9.5))
+        )
+        st.plotly_chart(fig_p, use_container_width=True, key=f"leg_pnl_{period_mode}_{cap_per_trade}", config={"displayModeBar": False})
+
+    with ch2:
+        fig_c = go.Figure()
+        fig_c.add_trace(go.Bar(name="🎯 TGT Hit", x=[r["Strategy"].split(" ", 1)[-1][:13] for r in strat_rows], y=[r["TGT"] for r in strat_rows], marker_color="#22c55e", text=[r["TGT"] for r in strat_rows], textposition="outside"))
+        fig_c.add_trace(go.Bar(name="🛑 SL Hit", x=[r["Strategy"].split(" ", 1)[-1][:13] for r in strat_rows], y=[r["SL"] for r in strat_rows], marker_color="#ef4444", text=[r["SL"] for r in strat_rows], textposition="outside"))
+        fig_c.update_layout(
+            barmode="group", title=dict(text="🎯 TGT vs 🛑 SL (Swing Strategies)", font=dict(size=12.5, color="#38bdf8")),
+            height=285, margin=dict(l=6, r=6, t=34, b=42), paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+            legend=dict(orientation="h", y=1.02, x=0, font=dict(size=9.5, color="#c9d1d9")),
+            xaxis=dict(showgrid=False, tickangle=-25, tickfont=dict(color="#c9d1d9", size=9)),
+            yaxis=dict(showgrid=True, gridcolor="#1e293b", tickfont=dict(color="#9ca3af", size=9.5))
+        )
+        st.plotly_chart(fig_c, use_container_width=True, key=f"leg_cnt_{period_mode}_{cap_per_trade}", config={"displayModeBar": False})
+
+    with ch3:
+        ol, ov, oc = [], [], []
+        for lb, vl, clh in [("🎯 TGT Hit", tgt_n, "#22c55e"), ("🛑 SL Hit", sl_n, "#ef4444"), ("⚡ Active", act_n, "#38bdf8")]:
+            if vl > 0:
+                ol.append(lb); ov.append(vl); oc.append(clh)
+        fig_d = go.Figure(go.Pie(labels=ol, values=ov, hole=0.60, marker=dict(colors=oc, line=dict(color="#0d1117", width=2)), textinfo="value", textfont=dict(size=11, color="#ffffff")))
+        fig_d.update_layout(
+            title=dict(text="📊 Swing Outcomes", font=dict(size=12.5, color="#4ade80")),
+            height=285, margin=dict(l=4, r=4, t=34, b=20), paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+            legend=dict(orientation="h", y=-0.08, x=0, font=dict(size=9.5, color="#c9d1d9")),
+            annotations=[dict(text=f"<b>{wr_all:.0f}%</b><br>Win Rate", x=0.5, y=0.5, showarrow=False, font=dict(size=12, color="#e6edf3"))]
+        )
+        st.plotly_chart(fig_d, use_container_width=True, key=f"leg_dn_{period_mode}_{cap_per_trade}", config={"displayModeBar": False})
+
+    lb_html = ""
+    for rk, r in enumerate(strat_rows, start=1):
+        bg = "row-dark" if rk % 2 == 1 else "row-light"
+        wr_c = "#3fb950" if r["WinRate"] >= 55 else ("#ffd700" if r["WinRate"] >= 40 else "#f85149")
+        lb_html += (
+            f"<tr class='{bg}'><td><b>{'🏆 1' if rk == 1 else rk}</b></td>"
+            f"<td class='t-symbol' style='text-align:left;color:#fff;'>{_html.escape(r['Strategy'])}</td>"
+            f"<td><b>{r['Total']}</b></td><td style='color:#3fb950;font-weight:bold;'>{r['TGT']}</td>"
+            f"<td style='color:#f85149;font-weight:bold;'>{r['SL']}</td><td style='color:#38bdf8;'>{r['ACT']}</td>"
+            f"<td style='color:{wr_c};font-weight:bold;'>{r['WinRate']:.1f}%</td>"
+            f"<td style='color:#38bdf8;font-weight:bold;'>{r['PF']:.2f}x</td>"
+            f"<td class='{'text-green' if r['Gross'] >= 0 else 'text-red'}'>₹{r['Gross']:+,.0f}</td>"
+            f"<td style='color:#f59e0b;'>-₹{r['Charges']:,.0f}</td>"
+            f"<td class='{'text-green' if r['Net'] >= 0 else 'text-red'}' style='font-size:12.5px;'>₹{r['Net']:+,.0f}</td></tr>"
+        )
+    st.markdown(
+        "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
+        f"<tr><th colspan='11' class='term-head-swing' style='background:#1e3a5f;'>🏆 LEGENDARY SWING LEADERBOARD — {period_lbl}</th></tr>"
+        "<tr style='background:#21262d;'><th>RANK</th><th style='text-align:left;'>STRATEGY</th><th>TRADES</th>"
+        "<th style='color:#3fb950;'>🎯 TGT</th><th style='color:#f85149;'>🛑 SL</th><th style='color:#38bdf8;'>ACTIVE</th>"
+        "<th>WIN RATE</th><th>PF</th><th>GROSS P&L</th><th style='color:#f59e0b;'>EST. FEES</th><th>NET P&L (₹)</th></tr></thead>"
+        f"<tbody>{lb_html}</tbody></table>",
+        unsafe_allow_html=True
+    )
+
+    f1, f2, f3 = st.columns([1.4, 0.8, 0.8])
+    with f1: flt_st = st.selectbox("Filter Strategy:", ["All Strategies"] + [r["Strategy"] for r in strat_rows], key="leg_led_st")
+    with f2: flt_oc = st.selectbox("Filter Status:", ["All", "⚡ Active Only", "🎯 TGT Hit", "🛑 SL Hit"], key="leg_led_oc")
+    with f3: flt_sd = st.selectbox("Filter Side:", ["All", "🟢 BUY", "🔴 SELL"], key="leg_led_sd")
+
+    led = list(norm_recs)
+    if flt_st != "All Strategies": led = [x for x in led if x["Strategy"] == flt_st]
+    if flt_oc == "⚡ Active Only": led = [x for x in led if x["Outcome"] == "ACTIVE"]
+    elif flt_oc == "🎯 TGT Hit": led = [x for x in led if x["Outcome"] == "TGT"]
+    elif flt_oc == "🛑 SL Hit": led = [x for x in led if x["Outcome"] == "SL"]
+    if flt_sd == "🟢 BUY": led = [x for x in led if x["Side"] == "BUY"]
+    elif flt_sd == "🔴 SELL": led = [x for x in led if x["Side"] == "SELL"]
+    led.sort(key=lambda x: (x["Entry_Date"], x["_net"]), reverse=True)
+
+    led_rows = ""
+    for i, x in enumerate(led):
+        bg = "row-dark" if i % 2 == 0 else "row-light"
+        st_c = "#3fb950" if x["Outcome"] == "TGT" else ("#f85149" if x["Outcome"] == "SL" else "#38bdf8")
+        del_href = f"?del_leg_row={urllib.parse.quote(f'{x[\"Entry_Date\"]}|{x[\"Strategy\"]}|{x[\"Symbol\"]}')}"
+        led_rows += (
+            f"<tr class='{bg}'><td style='color:#79c0ff;'>{x['Entry_Date']}</td>"
+            f"<td style='text-align:left;color:#c9d1d9;'>{_html.escape(x['Strategy'])}</td>"
+            f"<td class='t-symbol'><a href='?grid_sym={x['Symbol']}.NS' target='_self'>{x['Symbol']} 📌</a></td>"
+            f"<td class='{'text-green' if x['Side'] == 'BUY' else 'text-red'}'>{x['Side']}</td>"
+            f"<td>₹{x['Entry']:.2f}</td><td style='color:#f85149;font-weight:bold;'>₹{x['SL']:.2f}</td>"
+            f"<td style='color:#3fb950;font-weight:bold;'>₹{x['Target']:.2f}</td>"
+            f"<td style='color:#ffd700;'>₹{x['Live_LTP']:.2f}</td><td>{x['Days_Held']}d</td>"
+            f"<td style='color:{st_c};font-weight:bold;font-size:10.5px;'>{x['Status']}</td>"
+            f"<td class='{'text-green' if x['_net'] >= 0 else 'text-red'}'>{x['PnL_Pct']:+.2f}%</td>"
+            f"<td class='{'text-green' if x['_net'] >= 0 else 'text-red'}'>₹{x['_net']:+,.0f}</td>"
+            f"<td><a href='{del_href}' target='_self' style='color:#f85149;border:none;font-size:13px;'>🗑️</a></td></tr>"
+        )
+    st.markdown(
+        "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
+        f"<tr><th colspan='13' class='term-head-port' style='background:#0f2942;'>📋 SWING TRADE LEDGER ({len(led)} TRADES — GOOGLE SHEET: Legendary_Swing_Tracker)</th></tr>"
+        "<tr style='background:#21262d;'><th>ENTRY DATE</th><th style='text-align:left;'>STRATEGY</th><th style='text-align:left;'>STOCK</th>"
+        "<th>SIDE</th><th>ENTRY</th><th style='color:#f85149;'>🛑 SL</th><th style='color:#3fb950;'>🎯 TGT</th>"
+        "<th>LTP / EXIT</th><th>DAYS</th><th>STATUS</th><th>P&L %</th><th>NET P&L (₹)</th><th>DEL</th></tr></thead>"
+        f"<tbody>{led_rows}</tbody></table>",
+        unsafe_allow_html=True
+    )
 def _toggle_wl_stock(s_ft, s_disp):
     st.session_state.inspected_stock = s_disp
     _UI['inspected_stock'] = s_disp
@@ -11707,7 +12494,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             )
 
             # 🔥 MINI-CHART ENTRY, STOP LOSS, TAKE PROFIT & VERTICAL LINE (AI Predictions Style)
-            _is_locked_mc = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart")
+            _is_locked_mc = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart") or str(key_suffix).startswith("leg_an_chart")
             _active_tr_mc = None
             if _is_locked_mc:
                 _row_ent = float(row.get('Alert_Entry', 0) or 0)
@@ -11778,7 +12565,15 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                                 )
                     except Exception:
                         pass
-
+                elif str(key_suffix).startswith("leg_an_chart") and isinstance(df_chart.index, pd.DatetimeIndex) and len(df_chart) > 0:
+                    _leg_ed = str(row.get('Alert_Date', '') or '').strip()[:10]
+                    if _leg_ed:
+                        _m_idx = np.where(df_chart.index.strftime('%Y-%m-%d') == _leg_ed)[0]
+                        if len(_m_idx) > 0:
+                            fig.add_vline(
+                                x=int(_m_idx[0]), line_dash="dot", line_color="#cbd5e1",
+                                line_width=1.0, opacity=0.45, layer="below", **rc
+                            )
                 # Dotted Entry, SL & TGT Lines (Non-Shrink Mode: dooram unte corner badges)
                 _c_lo_mc = float(df_chart['Low'].min())
                 _c_hi_mc = float(df_chart['High'].max())
@@ -13869,11 +14664,12 @@ def render_live_ui():
         with right_panel_box:
             st.markdown("<div class='right-panel-marker'></div>", unsafe_allow_html=True)
             _wl_modes = [
-                "🤖 AI Predictions (F&O)",
-                "🤖 AI Predictions (Mid Cap)",
-                "🤖 AI Predictions (Small Cap)",
                 "🔔 5m Alert Terminal",
                 "📊 AI Strategy Analytics",
+                "🏆 Legendary Analytics",
+                "🤖 AI Predictions (F&O)",
+                "🤖 AI Predictions (Mid Cap)",
+                "🤖 AI Predictions (Small Cap)",                
                 "High Score Stocks 🔥",
                 "Day Trading Stocks 🚀",
                 "Swing Trading 📈",
@@ -13965,7 +14761,7 @@ def render_live_ui():
             elif watchlist_mode == "Fundamentals 🏢":
                 fund_filter = st.selectbox("Fundamentals Filter", ["Top Ranked Stocks ⭐", "🦅 Warren Buffett Value Stocks", "Swing Trading Candidates 📈", "Nifty 50 Stocks", "My Portfolio 💼"], index=0, label_visibility="collapsed")
 
-            default_view_idx = 0 if watchlist_mode in ["My Portfolio 💼", "F&O + Top 200 Heatmap 🗺️", "🔔 5m Alert Terminal", "📊 AI Strategy Analytics"] else 1
+            default_view_idx = 0 if watchlist_mode in ["My Portfolio 💼", "F&O + Top 200 Heatmap 🗺️", "🔔 5m Alert Terminal", "📊 AI Strategy Analytics", "🏆 Legendary Analytics"] else 1
             view_mode = st.radio("Mode:", ["Heat Map", "Chart 📈", "News 📰"], index=default_view_idx, horizontal=True)
             _UI['view_mode'] = view_mode
 
@@ -16134,6 +16930,11 @@ def render_live_ui():
                     render_ai_strategy_analytics_terminal(
                         df_all_stocks, processed_charts, sniper_cached_res,
                         view_mode=view_mode, show_crosshair=show_crosshair, show_vol=show_vol
+                    )
+                elif watchlist_mode == "🏆 Legendary Analytics":
+                    render_legendary_analytics_terminal(
+                        df_all_stocks, view_mode=view_mode,
+                        show_crosshair=show_crosshair, show_vol=show_vol
                     )
                 elif watchlist_mode == "My Portfolio 💼" and view_mode == "Heat Map":
                     try:
