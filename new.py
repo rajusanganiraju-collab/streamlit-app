@@ -11545,12 +11545,12 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 and str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈")
             ):
                 fig, _leg_z = apply_legendary_levels_to_daily_chart(
-                  fig, df_chart=df_chart, sym=display_sym,
-                  strat_name=str(_si or ""), row=row, rc=rc, timeframe=timeframe
-              )
-              if _leg_z and timeframe != "Intraday (5m)":
-                  min_val = min(min_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
-                  max_val = max(max_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
+                    fig, df_chart=df_chart, sym=display_sym,
+                    strat_name=str(_si or ""), row=row, rc=rc, timeframe=timeframe
+                )
+                if _leg_z and timeframe != "Intraday (5m)":
+                    min_val = min(min_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
+                    max_val = max(max_val, _leg_z["sl"], _leg_z["tgt"], _leg_z["entry"])
             t_step = max(1, n_bars // 4)
             _y_rng_final = [min_val - (y_padding * 1.45), max_val + (y_padding * 2.6)]
 
