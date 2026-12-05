@@ -9806,9 +9806,51 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
 
     return evaluated, latest_sess_date
 
+def _delete_ai_strat_from_sheet(target_date, target_strat=None, target_sym=None):
+    """AI_Strategy_Tracker Google Sheet nundi oka full date leda oka single stock row ni delete chestundi."""
+    cols = [
+        "Date", "Signal_Time", "Strategy", "Symbol", "Side",
+        "Entry", "SL", "Target", "Exit_Price", "Status", "Outcome", "PnL_Pct"
+    ]
+    t_date = str(target_date).strip()[:10]
+    t_strat = str(target_strat).strip() if target_strat else None
+    t_sym = str(target_sym).upper().strip() if target_sym else None
 
+    if not t_sym:
+        _SS.setdefault("ai_strat_deleted_dates", set()).add(t_date)
+
+    try:
+        ws = init_ai_strat_sheet()
+        if ws is not None:
+            df_h = load_ai_strat_history()
+            if not df_h.empty:
+                d_match = df_h["Date"].astype(str).str.strip().str[:10] == t_date
+                if t_sym and t_strat:
+                    keep_mask = ~(
+                        d_match
+                        & (df_h["Strategy"].astype(str).str.strip() == t_strat)
+                        & (df_h["Symbol"].astype(str).str.upper().str.strip() == t_sym)
+                    )
+                else:
+                    keep_mask = ~d_match
+                df_rem = df_h[keep_mask].fillna("")
+                ws.clear()
+                ws.update([cols] + df_rem[cols].values.tolist() if not df_rem.empty else [cols])
+            load_ai_strat_history.clear()
+            _SS["ai_strat_sheet_sig"] = None
+    except Exception:
+        pass
 def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, sniper_cached_res):
     """5m Alert Terminal style lo AI Predictions Strategies anni SL/TGT/Profitability Tables & Charts."""
+    # 1-click single row delete handler
+    if "del_ai_row" in st.query_params:
+        _del_raw = str(st.query_params["del_ai_row"])
+        st.query_params.clear()
+        _parts = _del_raw.split("|", 2)
+        if len(_parts) == 3:
+            _delete_ai_strat_from_sheet(_parts[0], _parts[1], _parts[2])
+            st.toast(f"🗑️ Deleted {_parts[2]} ({_parts[1]}) from AI_Strategy_Tracker!", icon="✅")
+            st.rerun()
     c_top1, c_top2, c_top3, c_top4, c_top5 = st.columns([1.85, 0.90, 0.90, 0.90, 0.85])
     with c_top1:
         st.markdown(
@@ -9894,7 +9936,10 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
                 "PnL_Pct": float(r.get("PnL_Pct", 0.0) or 0.0),
             }
 
+    _del_dates = _SS.get("ai_strat_deleted_dates", set())
     for rec in live_eval:
+        if rec["Date"] in _del_dates:
+            continue
         k_rec = (rec["Date"], rec["Strategy"], rec["Symbol"])
         if k_rec not in combined_map:
             combined_map[k_rec] = rec
@@ -9909,12 +9954,20 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
 
     sel_date = default_date
     if period_mode == "📅 Single Day":
-        sel_date = st.selectbox(
-            "📅 Select Trading Date:",
-            avail_dates,
-            index=avail_dates.index(default_date) if default_date in avail_dates else 0,
-            key="ai_an_date_sel"
-        )
+        d_col1, d_col2 = st.columns([3.2, 0.8], gap="small")
+        with d_col1:
+            sel_date = st.selectbox(
+                "📅 Select Trading Date:",
+                avail_dates,
+                index=avail_dates.index(default_date) if default_date in avail_dates else 0,
+                key="ai_an_date_sel",
+                label_visibility="collapsed"
+            )
+        with d_col2:
+            if st.button(f"🗑️ Clear {sel_date}", key="btn_del_ai_date", width="stretch", help=f"Delete all AI Strategy rows for {sel_date}"):
+                _delete_ai_strat_from_sheet(sel_date)
+                st.toast(f"🗑️ Cleared all rows for {sel_date} from AI_Strategy_Tracker!", icon="✅")
+                st.rerun()
         filtered = [x for x in all_recs if x["Date"] == sel_date]
         period_lbl = f"{sel_date} (Single Day)"
     elif period_mode == "📊 All History":
@@ -10187,6 +10240,8 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         else: st_c = "#38bdf8"
         dt_td = f"<td style='color:#79c0ff;'>{x['Date']}</td>" if is_multi else ""
 
+        _row_key = f"{x['Date']}|{x['Strategy']}|{x['Symbol']}"
+        del_ai_href = f"?del_ai_row={urllib.parse.quote(_row_key)}"
         led_html += (
             f"<tr class='{bg}'>"
             f"{dt_td}"
@@ -10202,18 +10257,19 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             f"<td class='{p_col}'>{x['PnL_Pct']:+.2f}%</td>"
             f"<td style='color:#f59e0b;'>-₹{x['_charges']:,.0f}</td>"
             f"<td class='{p_col}'>₹{x['_net']:+,.0f}</td>"
+            f"<td><a href='{del_ai_href}' target='_self' title='Delete {x['Symbol']}' style='color:#f85149;border:none;font-size:13px;'>🗑️</a></td>"
             f"</tr>"
         )
 
     dt_th = "<th>DATE</th>" if is_multi else ""
-    cspan = 13 if is_multi else 12
+    cspan = 14 if is_multi else 13
     st.markdown(
         "<table class='term-table' style='table-layout:auto;width:100%;'><thead>"
         f"<tr><th colspan='{cspan}' class='term-head-port' style='background:#0f2942;'>📋 STOCK-WISE SL / TGT LEDGER ({len(ledger)} TRADES)</th></tr>"
         "<tr style='background:#21262d;'>"
         f"{dt_th}<th>TIME</th><th style='text-align:left;'>STRATEGY</th><th style='text-align:left;'>STOCK</th>"
         "<th>SIDE</th><th>ENTRY</th><th style='color:#f85149;'>🛑 SL</th><th style='color:#3fb950;'>🎯 TGT</th>"
-        "<th>EXIT / LTP</th><th>STATUS</th><th>P&L %</th><th style='color:#f59e0b;'>CHARGES</th><th>NET P&L (₹)</th>"
+        "<th>EXIT / LTP</th><th>STATUS</th><th>P&L %</th><th style='color:#f59e0b;'>CHARGES</th><th>NET P&L (₹)</th><th>DEL</th>"
         "</tr></thead><tbody>" + led_html + "</tbody></table>",
         unsafe_allow_html=True
     )
