@@ -11470,7 +11470,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 timeframe == "Intraday (5m)"
                 and fetch_sym != "^VWAP_BS"
                 and key_suffix in ("main_buy", "main_sell", "pin", "search")
-                and "AI Predictions" in str(_UI.get("watchlist_mode", ""))
+                and ("AI Predictions" in str(_UI.get("watchlist_mode", "")) or str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈"))
             ):
                 _ai_side = (
                     "SELL"
