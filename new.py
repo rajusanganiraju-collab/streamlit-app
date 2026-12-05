@@ -8871,7 +8871,7 @@ def _calc_intraday_charges(buy_val, sell_val):
     return round(brokerage + stt + exch_txn + sebi_fee + stamp_duty + gst, 2)
 
 
-def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, chart_dict_to_use, show_crosshair, show_vol):
+def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, chart_dict_to_use, show_crosshair, show_vol, view_mode="Heat Map"):
     """Dedicated 5m Alert Terminal: Single Day + Last 7D / 15D / 30D / All History + Charts + Net P&L after Trading Charges."""
     # Handle 1-click row delete from table
     if "del_5m_row" in st.query_params:
@@ -9108,6 +9108,116 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         delta=f"Gross: ₹{total_gross_rs:+,.0f} | Fees: -₹{total_charges_rs:,.0f}"
     )
 
+    # =========================================================
+    # 📈 CHART MODE: SEPARATE LOCKED MINI-CHARTS (TODAY & PREVIOUS DAYS)
+    # =========================================================
+    if view_mode == "Chart 📈":
+        _ch_dates = sorted(list(set(str(x.get("date", today_str))[:10] for x in norm_alerts)), reverse=True)
+        if not _ch_dates:
+            st.info("Ee period lo charts chupinchadaniki saved 5m alerts levu.")
+            return
+
+        if not is_multi_day:
+            chart_date = str(sel_date).strip()[:10]
+            fc1, fc2 = st.columns([1.0, 1.0], gap="small")
+        else:
+            fc0, fc1, fc2 = st.columns([1.0, 1.0, 1.0], gap="small")
+            with fc0:
+                chart_date = st.selectbox("📅 Chart Date", _ch_dates, index=0, key="al5m_ch_dt")
+
+        with fc1:
+            ch_out = st.selectbox("Outcome", ["All Outcomes", "🎯 TGT Hit Only", "🛑 SL Hit Only", "🔒 EOD / Active"], key="al5m_ch_out")
+        with fc2:
+            ch_side = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="al5m_ch_side")
+
+        day_alerts = [x for x in norm_alerts if str(x.get("date", ""))[:10] == chart_date]
+        if ch_out == "🎯 TGT Hit Only":
+            day_alerts = [x for x in day_alerts if x.get("outcome_code") == "TGT" or "TGT HIT" in str(x.get("status", ""))]
+        elif ch_out == "🛑 SL Hit Only":
+            day_alerts = [x for x in day_alerts if x.get("outcome_code") == "SL" or "SL HIT" in str(x.get("status", ""))]
+        elif ch_out == "🔒 EOD / Active":
+            day_alerts = [x for x in day_alerts if x.get("outcome_code") in ("EOD", "ACTIVE", "WAIT", "EXP")]
+        if ch_side == "🟢 BUY":
+            day_alerts = [x for x in day_alerts if str(x.get("side", "BUY")).upper() == "BUY"]
+        elif ch_side == "🔴 SELL":
+            day_alerts = [x for x in day_alerts if str(x.get("side", "BUY")).upper() == "SELL"]
+
+        if not day_alerts:
+            st.info(f"📅 {chart_date} roju ee filter ki matching 5m alerts levu.")
+            return
+
+        req_fts = [pk.get("ft", f"{pk['sym']}.NS") for pk in day_alerts]
+        al_ch_dict = {}
+        missing_dt_fts = []
+        for ft in req_fts:
+            df_ex = chart_dict_to_use.get(ft)
+            if df_ex is not None and not df_ex.empty and isinstance(df_ex.index, pd.DatetimeIndex):
+                if (df_ex.index.strftime("%Y-%m-%d") == chart_date).any():
+                    al_ch_dict[ft] = df_ex
+                    continue
+            missing_dt_fts.append(ft)
+
+        if missing_dt_fts:
+            fetched_hist = fetch_5m_for_specific_date(tuple(missing_dt_fts), chart_date)
+            al_ch_dict.update(fetched_hist)
+
+        lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
+        buy_rows, sell_rows = [], []
+        seen_mc = set()
+
+        for pk in day_alerts:
+            sym = pk["sym"]
+            if sym in seen_mc:
+                continue
+            seen_mc.add(sym)
+            ft = pk.get("ft", f"{sym}.NS")
+            df_d = al_ch_dict.get(ft)
+            if df_d is None or df_d.empty:
+                continue
+            day_bars = df_d[df_d.index.strftime("%Y-%m-%d") == chart_date]
+            if day_bars.empty:
+                continue
+
+            base_r = dict(lu_all.get(sym, pk.get("row", {})))
+            day_op = float(day_bars["Open"].iloc[0])
+            day_cl = float(day_bars["Close"].iloc[-1])
+            day_hi = float(day_bars["High"].max())
+            day_lo = float(day_bars["Low"].min())
+            day_chg_exact = ((day_cl - day_op) / day_op * 100.0) if day_op > 0 else float(pk.get("_pnl_pct", 0.0))
+
+            side_u = str(pk.get("side", "BUY")).upper()
+            base_r["T"] = sym
+            base_r["Fetch_T"] = ft
+            base_r["P"] = day_cl
+            base_r["O"] = day_op
+            base_r["H"] = day_hi
+            base_r["L"] = day_lo
+            base_r["Day_C"] = round(day_chg_exact, 2)
+            base_r["Strategy_Icon"] = f"{pk.get('lock_time', '')} {side_u}"
+            base_r["Alert_Date"] = chart_date
+            base_r["Alert_Time"] = str(pk.get("lock_time", "")).strip()
+            base_r["Alert_Side"] = side_u
+            base_r["Alert_Entry"] = float(pk.get("opt_entry", pk.get("ltp", 0)) or 0)
+            base_r["Alert_SL"] = float(pk.get("sl", 0) or 0)
+            base_r["Alert_TGT"] = float(pk.get("tg", 0) or 0)
+            base_r["Alert_Status"] = str(pk.get("status", "")).strip()
+
+            if side_u == "BUY":
+                buy_rows.append(base_r)
+            else:
+                sell_rows.append(base_r)
+
+        if not buy_rows and not sell_rows:
+            st.warning(f"⚠️ {chart_date} roju 5m candle data dorkaledu (yfinance 5m history usually last ~55–60 rojulu matrame untundi).")
+            return
+
+        if buy_rows:
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:6px 0 4px 0; color:#3fb950;'>🟢 BUY Locked 5m Alert Charts — {chart_date}</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(buy_rows), True, f"alert_5m_term_b_{chart_date}", "Intraday (5m)", al_ch_dict, show_crosshair, show_vol)
+        if sell_rows:
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:12px 0 4px 0; color:#f85149;'>🔴 SELL Locked 5m Alert Charts — {chart_date}</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(sell_rows), True, f"alert_5m_term_s_{chart_date}", "Intraday (5m)", al_ch_dict, show_crosshair, show_vol)
+        return
     # =========================================================
     # 📊 INTERACTIVE CHARTS & GRAPHS (NET P&L + EQUITY CURVE + OUTCOMES + STRATEGIES)
     # =========================================================
@@ -9511,49 +9621,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
     )
     st.markdown(table_html, unsafe_allow_html=True)
 
-    # Render Mini Charts (All alerts for Single Day; Latest 8 alerts for Multi-Day so page stays super fast)
-    mini_slice = norm_alerts[:8] if is_multi_day else norm_alerts
-    mini_hdr = f"📈 Latest {len(mini_slice)} Alert Stocks ({period_label}) — Mini Charts" if is_multi_day else f"📈 5m Alert Stocks ({sel_date}) — Mini Charts"
-    st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:10px 0 4px 0; color:#38bdf8;'>{mini_hdr}</div>", unsafe_allow_html=True)
-
-    lu_all = df_all_stocks.drop_duplicates(subset=['T']).set_index('T').to_dict('index') if (df_all_stocks is not None and not df_all_stocks.empty) else {}
-    chart_rows = []
-    missing_fts = []
-    seen_mc = set()
-    for pk in mini_slice:
-        sym = pk['sym']
-        if sym in seen_mc:
-            continue
-        seen_mc.add(sym)
-        ft = pk.get('ft', f"{sym}.NS")
-        base_r = dict(lu_all.get(sym, pk.get('row', {})))
-        if base_r:
-            base_r['T'] = sym
-            base_r['Fetch_T'] = ft
-            base_r['Strategy_Icon'] = f"{pk.get('lock_time', '')} {pk.get('side', '')}"
-            base_r['Alert_Side'] = pk.get('side', 'BUY')
-            base_r['Alert_Entry'] = float(pk.get('opt_entry', pk.get('ltp', 0)) or 0)
-            base_r['Alert_SL'] = float(pk.get('sl', 0) or 0)
-            base_r['Alert_TGT'] = float(pk.get('tg', 0) or 0)
-            base_r['Alert_Time'] = str(pk.get('lock_time', '')).strip()
-            base_r['Alert_Date'] = str(pk.get('date', '')).strip()[:10]
-            base_r['Alert_Status'] = str(pk.get('status', '')).strip()
-            chart_rows.append(base_r)
-            if ft not in chart_dict_to_use or chart_dict_to_use[ft].empty:
-                missing_fts.append(ft)
-
-    if missing_fts and chart_timeframe == "Intraday (5m)":
-        ex_5m = fetch_cached_5m_data(missing_fts)
-        if not ex_5m.empty:
-            for mft in missing_fts:
-                try:
-                    raw_m = ex_5m[mft] if isinstance(ex_5m.columns, pd.MultiIndex) else ex_5m
-                    chart_dict_to_use[mft] = _fix_ist_df(process_5m_data(raw_m))
-                except Exception:
-                    pass
-
-    if chart_rows:
-        render_chart_grid(pd.DataFrame(chart_rows), True, "alert_5m_term", chart_timeframe, chart_dict_to_use, show_crosshair, show_vol)
+    
 # =========================================================
 # 📊 AI PREDICTIONS — ALL STRATEGIES SL / TGT & PROFIT ANALYTICS
 # =========================================================
@@ -11404,7 +11472,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 _today_slice = df_chart[_sess_id == _sess_id.iloc[-1]].copy()
 
                 _is_24h = fetch_sym in {"INR=X", "^GSPC", "^GDAXI", "GC=F", "SI=F", "CL=F", "NG=F", "HG=F", "^VWAP_BS"}
-                _is_locked_mode = (key_suffix == "alert_5m_term") or str(key_suffix).startswith("ai_an_chart")
+                _is_locked_mode = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart")
                 _alert_dt = str(row.get('Alert_Date', '') or '').strip()[:10] if _is_locked_mode else ""
                 _dt_slice = df_chart[df_chart.index.strftime('%Y-%m-%d') == _alert_dt].copy() if _alert_dt else pd.DataFrame()
                 if not _dt_slice.empty:
@@ -11628,7 +11696,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             )
 
             # 🔥 MINI-CHART ENTRY, STOP LOSS, TAKE PROFIT & VERTICAL LINE (AI Predictions Style)
-            _is_locked_mc = (key_suffix == "alert_5m_term") or str(key_suffix).startswith("ai_an_chart")
+            _is_locked_mc = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart")
             _active_tr_mc = None
             if _is_locked_mc:
                 _row_ent = float(row.get('Alert_Entry', 0) or 0)
@@ -13886,7 +13954,7 @@ def render_live_ui():
             elif watchlist_mode == "Fundamentals 🏢":
                 fund_filter = st.selectbox("Fundamentals Filter", ["Top Ranked Stocks ⭐", "🦅 Warren Buffett Value Stocks", "Swing Trading Candidates 📈", "Nifty 50 Stocks", "My Portfolio 💼"], index=0, label_visibility="collapsed")
 
-            default_view_idx = 0 if watchlist_mode in ["My Portfolio 💼", "F&O + Top 200 Heatmap 🗺️"] else 1
+            default_view_idx = 0 if watchlist_mode in ["My Portfolio 💼", "F&O + Top 200 Heatmap 🗺️", "🔔 5m Alert Terminal", "📊 AI Strategy Analytics"] else 1
             view_mode = st.radio("Mode:", ["Heat Map", "Chart 📈", "News 📰"], index=default_view_idx, horizontal=True)
             _UI['view_mode'] = view_mode
 
@@ -16048,7 +16116,8 @@ def render_live_ui():
                 elif watchlist_mode == "🔔 5m Alert Terminal":
                     render_5m_alert_terminal(
                         _all_locked_alerts, df_all_stocks, chart_timeframe,
-                        chart_dict_to_use, show_crosshair, show_vol
+                        chart_dict_to_use, show_crosshair, show_vol,
+                        view_mode=view_mode
                     )
                 elif watchlist_mode == "📊 AI Strategy Analytics":
                     render_ai_strategy_analytics_terminal(
