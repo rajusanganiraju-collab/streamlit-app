@@ -9706,6 +9706,41 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
     _add_rows(df_f[base_buy & (df_f["P"] > df_f["Prev_H"]) & (df_f["VolX"] >= 1.15)], "💥 PDH / PDL Breakout", "BUY")
     _add_rows(df_f[base_sell & (df_f["P"] < df_f["Prev_L"]) & (df_f["VolX"] >= 1.15)], "💥 PDH / PDL Breakout", "SELL")
 
+    # 10. 🤖 All Moves (Pure AI Probability >= 70%)
+    up_prob = (
+        np.where(df_f["P"] > df_f["VWAP"], 25, 0)
+        + np.where(df_f["VolX"] >= 1.2, 20, 0)
+        + np.where(df_f.get("Bull_P", 0) >= 75, 30, 0)
+        + np.where((df_f["O"] - df_f["L"]).abs() < (df_f["P"] * 0.003), 25, 0)
+    )
+    dn_prob = (
+        np.where(df_f["P"] < df_f["VWAP"], 25, 0)
+        + np.where(df_f["VolX"] >= 1.2, 20, 0)
+        + np.where(df_f.get("Bear_P", 0) >= 75, 30, 0)
+        + np.where((df_f["O"] - df_f["H"]).abs() < (df_f["P"] * 0.003), 25, 0)
+    )
+    _add_rows(df_f[(up_prob >= 70) & base_buy], "🤖 All Moves (AI 70%+)", "BUY")
+    _add_rows(df_f[(dn_prob >= 70) & base_sell], "🤖 All Moves (AI 70%+)", "SELL")
+
+    # 11. 📰 News + Vol + Price Breakout
+    try:
+        df_nw, _ = run_news_vol_price_strategy(df_f, processed_charts, min_volx=1.1, min_move_pct=0.75)
+        if df_nw is not None and not df_nw.empty:
+            nw_sell = df_nw["Strategy_Icon"].astype(str).str.contains("SELL|🔴|🩸", na=False)
+            _add_rows(df_nw[~nw_sell], "📰 News + Vol Breakout", "BUY")
+            _add_rows(df_nw[nw_sell], "📰 News + Vol Breakout", "SELL")
+    except Exception:
+        pass
+
+    # 12. 🌍 Domino Effect & Crisis Matrix
+    try:
+        df_dm, _ = run_domino_crisis_engine(df_f, processed_charts)
+        if df_dm is not None and not df_dm.empty:
+            dm_sell = df_dm["Strategy_Icon"].astype(str).str.contains("SELL|🔴|🩸", na=False)
+            _add_rows(df_dm[~dm_sell], "🌍 Domino & Crisis Matrix", "BUY")
+            _add_rows(df_dm[dm_sell], "🌍 Domino & Crisis Matrix", "SELL")
+    except Exception:
+        pass
     # Evaluate each (Strategy, Stock) on 5m candles
     evaluated = []
     seen_pairs = set()
