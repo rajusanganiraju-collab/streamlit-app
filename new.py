@@ -11366,12 +11366,13 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
     gl = abs(sum(x["_net"] for x in norm_recs if x["_net"] < 0))
     pf_all = round(gp / gl, 2) if gl > 0 else (9.99 if gp > 0 else 0.0)
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("🏆 Total Swing Trades", f"{tot_n}", delta=f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
-    k2.metric("🎯 Target Hit", f"{tgt_n}", delta=f"Win Rate: {wr_all:.0f}%" if cl_n > 0 else "Running")
-    k3.metric("🛑 SL Hit", f"{sl_n}", delta=f"Profit Factor: {pf_all:.2f}x")
-    k4.metric("⚡ Open / Active", f"{act_n}")
-    k5.metric("💰 Est. Net P&L (CNC)", f"₹{tot_net:+,.0f}", delta=f"Gross: ₹{tot_gross:+,.0f} | Fees: -₹{tot_chg:,.0f}")
+    if view_mode != "Chart 📈":
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("🏆 Total Swing Trades", f"{tot_n}", delta=f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
+        k2.metric("🎯 Target Hit", f"{tgt_n}", delta=f"Win Rate: {wr_all:.0f}%" if cl_n > 0 else "Running")
+        k3.metric("🛑 SL Hit", f"{sl_n}", delta=f"Profit Factor: {pf_all:.2f}x")
+        k4.metric("⚡ Open / Active", f"{act_n}")
+        k5.metric("💰 Est. Net P&L (CNC)", f"₹{tot_net:+,.0f}", delta=f"Gross: ₹{tot_gross:+,.0f} | Fees: -₹{tot_chg:,.0f}")
 
     # Strategy-wise aggregation
     st_map = {}
@@ -11402,15 +11403,15 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         _dt_opts = [f"📅 All Dates ({len(_ch_dates)} Days)"] + _ch_dates if period_mode != "📅 Single Entry Date" else [sel_date]
         fc0, fc1, fc2, fc3, fc4 = st.columns([1.05, 1.25, 0.85, 0.70, 0.65], gap="small")
         with fc0:
-            ch_dt = st.selectbox("📅 Entry Date", _dt_opts, index=0, key="leg_ch_dt")
+            ch_dt = st.selectbox("📅 Entry Date", _dt_opts, index=0, key="leg_ch_dt", label_visibility="collapsed")
         with fc1:
-            ch_st = st.selectbox("🏆 Strategy", ["All Strategies (Unique)"] + [r["Strategy"] for r in strat_rows], index=0, key="leg_ch_st_v2")
+            ch_st = st.selectbox("🏆 Strategy", ["All Strategies (Unique)"] + [r["Strategy"] for r in strat_rows], index=0, key="leg_ch_st_v2", label_visibility="collapsed")
         with fc2:
-            ch_out = st.selectbox("Outcome", ["All Outcomes", "⚡ Active Only", "🎯 TGT Hit Only", "🛑 SL Hit Only"], key="leg_ch_out")
+            ch_out = st.selectbox("Outcome", ["All Outcomes", "⚡ Active Only", "🎯 TGT Hit Only", "🛑 SL Hit Only"], key="leg_ch_out", label_visibility="collapsed")
         with fc3:
-            ch_sd = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="leg_ch_sd")
+            ch_sd = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="leg_ch_sd", label_visibility="collapsed")
         with fc4:
-            ch_lim = st.selectbox("Limit", [24, 48, 80, 150], index=1, format_func=lambda n: "All" if n == 150 else f"Top {n}", key="leg_ch_lim_v2")
+            ch_lim = st.selectbox("Limit", [24, 48, 80, 150], index=1, format_func=lambda n: "All" if n == 150 else f"Top {n}", key="leg_ch_lim_v2", label_visibility="collapsed")
 
         _dts = _ch_dates if str(ch_dt).startswith("📅 All Dates") else [str(ch_dt)[:10]]
         sel_recs = [x for x in norm_recs if x["Entry_Date"] in _dts]
@@ -11441,7 +11442,7 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         sel_recs = sel_recs[:ch_lim]
 
         daily_dict = _fetch_leg_daily_ohlc_batch(tuple(r["Symbol"] for r in sel_recs))
-        daily_100 = {k: v.tail(250).copy() for k, v in daily_dict.items() if v is not None and not v.empty}
+        daily_100 = {k: v.copy() for k, v in daily_dict.items() if v is not None and not v.empty}
         lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
 
         buy_rows, sell_rows = [], []
@@ -12575,21 +12576,26 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                                 x=int(_m_idx[0]), line_dash="dot", line_color="#cbd5e1",
                                 line_width=1.0, opacity=0.45, layer="below", **rc
                             )
-                # Dotted Entry, SL & TGT Lines (Non-Shrink Mode: dooram unte corner badges)
+                # Dotted Entry, SL & TGT Lines (5m -> Non-Shrink Badges | Daily/Weekly -> Full Dotted Lines)
+                _is_5m_mc = (timeframe == "Intraday (5m)")
                 _c_lo_mc = float(df_chart['Low'].min())
                 _c_hi_mc = float(df_chart['High'].max())
                 _pad_lo_mc = max((_c_hi_mc - _c_lo_mc) * 0.18, _mc_ent * 0.002)
                 _pad_hi_mc = max((_c_hi_mc - _c_lo_mc) * 0.14, _mc_ent * 0.002)
+                _sl_pct_mc = abs(_mc_ent - _mc_sl) / max(_mc_ent, 1.0) * 100.0 if _mc_ent > 0 else 0.0
+                _tg_pct_mc = abs(_mc_tg - _mc_ent) / max(_mc_ent, 1.0) * 100.0 if _mc_ent > 0 else 0.0
 
                 if _mc_ent > 0:
                     _ent_txt_mc = f"{'BUY' if _is_b_mc else 'SELL'} ₹{_mc_ent:.1f} {_st_tag}"
-                    if (_c_lo_mc - _pad_lo_mc) <= _mc_ent <= (_c_hi_mc + _pad_hi_mc):
+                    if (not _is_5m_mc) or ((_c_lo_mc - _pad_lo_mc) <= _mc_ent <= (_c_hi_mc + _pad_hi_mc)):
                         fig.add_hline(
                             y=_mc_ent, line_dash="dot", line_color=_ent_col, line_width=1.1,
                             annotation_text=_ent_txt_mc, annotation_position="top left",
                             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
                             annotation_bgcolor=_ent_col, **rc
                         )
+                        if not _is_5m_mc:
+                            min_val, max_val = min(min_val, _mc_ent), max(max_val, _mc_ent)
                     else:
                         fig.add_annotation(
                             text=_ent_txt_mc, xref="paper", yref="paper", x=0.50, y=0.02,
@@ -12599,17 +12605,20 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         )
 
                 if _mc_sl > 0:
-                    if (_c_lo_mc - _pad_lo_mc) <= _mc_sl <= (_c_hi_mc + _pad_hi_mc):
+                    _sl_txt_mc = f"SL ₹{_mc_sl:.1f}" if _is_5m_mc else f"SL ₹{_mc_sl:.1f} (-{_sl_pct_mc:.1f}%)"
+                    if (not _is_5m_mc) or ((_c_lo_mc - _pad_lo_mc) <= _mc_sl <= (_c_hi_mc + _pad_hi_mc)):
                         fig.add_hline(
                             y=_mc_sl, line_dash="dot", line_color="#ff5252", line_width=1.1,
-                            annotation_text=f"SL ₹{_mc_sl:.1f}",
+                            annotation_text=_sl_txt_mc,
                             annotation_position="bottom left" if _is_b_mc else "top left",
                             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
                             annotation_bgcolor="#ff6b6b", **rc
                         )
+                        if not _is_5m_mc:
+                            min_val, max_val = min(min_val, _mc_sl), max(max_val, _mc_sl)
                     else:
                         fig.add_annotation(
-                            text=f"SL ₹{_mc_sl:.1f}",
+                            text=_sl_txt_mc,
                             xref="paper", yref="paper", x=0.01, y=(0.02 if _is_b_mc else 0.79),
                             xanchor="left", yanchor=("bottom" if _is_b_mc else "top"), showarrow=False,
                             font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
@@ -12617,17 +12626,20 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         )
 
                 if _mc_tg > 0:
-                    if (_c_lo_mc - _pad_lo_mc) <= _mc_tg <= (_c_hi_mc + _pad_hi_mc):
+                    _tg_txt_mc = f"TGT ₹{_mc_tg:.1f}" if _is_5m_mc else f"TGT ₹{_mc_tg:.1f} (+{_tg_pct_mc:.1f}%)"
+                    if (not _is_5m_mc) or ((_c_lo_mc - _pad_lo_mc) <= _mc_tg <= (_c_hi_mc + _pad_hi_mc)):
                         fig.add_hline(
                             y=_mc_tg, line_dash="dot", line_color="#00e676", line_width=1.1,
-                            annotation_text=f"TGT ₹{_mc_tg:.1f}",
+                            annotation_text=_tg_txt_mc,
                             annotation_position="top right" if _is_b_mc else "bottom right",
                             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
                             annotation_bgcolor="#00e676", **rc
                         )
+                        if not _is_5m_mc:
+                            min_val, max_val = min(min_val, _mc_tg), max(max_val, _mc_tg)
                     else:
                         fig.add_annotation(
-                            text=f"TGT ₹{_mc_tg:.1f}",
+                            text=_tg_txt_mc,
                             xref="paper", yref="paper", x=0.99, y=(0.79 if _is_b_mc else 0.02),
                             xanchor="right", yanchor=("top" if _is_b_mc else "bottom"), showarrow=False,
                             font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
