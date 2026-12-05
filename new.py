@@ -9293,6 +9293,8 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             base_r['Alert_SL'] = float(pk.get('sl', 0) or 0)
             base_r['Alert_TGT'] = float(pk.get('tg', 0) or 0)
             base_r['Alert_Time'] = str(pk.get('lock_time', '')).strip()
+            base_r['Alert_Date'] = str(pk.get('date', '')).strip()[:10]
+            base_r['Alert_Status'] = str(pk.get('status', '')).strip()
             chart_rows.append(base_r)
             if ft not in chart_dict_to_use or chart_dict_to_use[ft].empty:
                 missing_fts.append(ft)
@@ -10956,7 +10958,11 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 _today_slice = df_chart[_sess_id == _sess_id.iloc[-1]].copy()
 
                 _is_24h = fetch_sym in {"INR=X", "^GSPC", "^GDAXI", "GC=F", "SI=F", "CL=F", "NG=F", "HG=F", "^VWAP_BS"}
-                if _is_24h or (len(_today_slice) < 12 and _today_slice.index[0].hour != 9) or len(_today_slice) > 90:
+                _alert_dt = str(row.get('Alert_Date', '') or '').strip()[:10] if key_suffix == "alert_5m_term" else ""
+                _dt_slice = df_chart[df_chart.index.strftime('%Y-%m-%d') == _alert_dt].copy() if _alert_dt else pd.DataFrame()
+                if not _dt_slice.empty:
+                    df_chart = _dt_slice
+                elif _is_24h or (len(_today_slice) < 12 and _today_slice.index[0].hour != 9) or len(_today_slice) > 90:
                     df_chart = df_chart.tail(75).copy()
                 else:
                     df_chart = _today_slice
@@ -11173,7 +11179,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 bgcolor="rgba(0,0,0,0)", borderwidth=0
             )
 
-            # 🔥 MINI-CHART ENTRY, STOP LOSS & TAKE PROFIT LINES
+            # 🔥 MINI-CHART ENTRY, STOP LOSS, TAKE PROFIT & VERTICAL LINE (AI Predictions Style)
             _active_tr_mc = _SS.get('chart_trades', {}).get(fetch_sym)
             if (not _active_tr_mc) and (key_suffix == "alert_5m_term"):
                 _row_ent = float(row.get('Alert_Entry', 0) or 0)
@@ -11182,7 +11188,9 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                         'side': row.get('Alert_Side', 'BUY'),
                         'entry': _row_ent,
                         'sl': float(row.get('Alert_SL', 0) or 0),
-                        'target': float(row.get('Alert_TGT', 0) or 0)
+                        'target': float(row.get('Alert_TGT', 0) or 0),
+                        'alert_time': str(row.get('Alert_Time', '') or '').strip(),
+                        'alert_status': str(row.get('Alert_Status', '') or '').strip()
                     }
                 else:
                     _lk_mc = _SS.get('popup_locked_stocks', {}).get(display_sym)
@@ -11191,27 +11199,86 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                             'side': _lk_mc.get('side', 'BUY'),
                             'entry': _lk_mc.get('opt_entry', _lk_mc.get('ltp', 0)),
                             'sl': _lk_mc.get('sl', 0),
-                            'target': _lk_mc.get('tg', 0)
+                            'target': _lk_mc.get('tg', 0),
+                            'alert_time': str(_lk_mc.get('lock_time', '') or '').strip(),
+                            'alert_status': str(_lk_mc.get('status', '') or '').strip()
                         }
             if _active_tr_mc:
                 _mc_ent = float(_active_tr_mc.get('entry', 0))
                 _mc_sl = float(_active_tr_mc.get('sl', 0))
                 _mc_tg = float(_active_tr_mc.get('target', 0))
-                _mc_side = _active_tr_mc.get('side', 'BUY')
-                for _lvl_p, _lvl_col, _lvl_txt in [
-                    (_mc_ent, "#38bdf8", f"{_mc_side} ₹{_mc_ent:.1f}"),
-                    (_mc_sl, "#ef4444", f"SL ₹{_mc_sl:.1f}"),
-                    (_mc_tg, "#22c55e", f"TGT ₹{_mc_tg:.1f}")
-                ]:
-                    if _lvl_p > 0:
-                        fig.add_hline(
-                            y=_lvl_p, line_dash="dash", line_color=_lvl_col, line_width=1.4,
-                            annotation_text=_lvl_txt, annotation_position="top left",
-                            annotation_font=dict(size=9, color="#000000", family="monospace", weight="bold"),
-                            annotation_bgcolor=_lvl_col, **rc
-                        )
-                        min_val = min(min_val, _lvl_p)
-                        max_val = max(max_val, _lvl_p)
+                _mc_side = str(_active_tr_mc.get('side', 'BUY')).upper()
+                _is_b_mc = (_mc_side == 'BUY')
+                _ent_col = "#00e5ff" if _is_b_mc else "#ff9100"
+
+                # Status badge (AI Predictions laaga)
+                _st_raw = str(_active_tr_mc.get('alert_status', '')).upper()
+                if "TGT" in _st_raw:
+                    _st_tag = "🎯TGT"
+                elif "SL" in _st_raw:
+                    _st_tag = "🛑SL"
+                elif "EOD" in _st_raw:
+                    _st_tag = "🔒EOD"
+                elif "WAIT" in _st_raw or "NO ENTRY" in _st_raw:
+                    _st_tag = "⏳WAIT"
+                else:
+                    _st_tag = "⚡LIVE"
+
+                # Exact Trigger Candle Vertical Dotted Line
+                _al_tm = str(_active_tr_mc.get('alert_time', '') or '').strip()
+                if _al_tm and isinstance(df_chart.index, pd.DatetimeIndex) and len(df_chart) > 0:
+                    try:
+                        try:
+                            _tp = pd.to_datetime(_al_tm, format='%I:%M %p')
+                        except Exception:
+                            _tp = pd.to_datetime(_al_tm)
+                        _target_mins = _tp.hour * 60 + _tp.minute
+                        if 555 <= _target_mins <= 930:
+                            _bar_mins = df_chart.index.hour * 60 + df_chart.index.minute
+                            _sig_x = int(np.argmin(np.abs(_bar_mins - _target_mins)))
+                            if 0 <= _sig_x < len(df_chart):
+                                fig.add_vline(
+                                    x=_sig_x,
+                                    line_dash="dot",
+                                    line_color="#cbd5e1",
+                                    line_width=1.0,
+                                    opacity=0.38,
+                                    layer="below",
+                                    **rc
+                                )
+                    except Exception:
+                        pass
+
+                # Dotted Entry, SL & TGT Lines (Exact AI Predictions F&O positions & colors)
+                if _mc_ent > 0:
+                    fig.add_hline(
+                        y=_mc_ent, line_dash="dot", line_color=_ent_col, line_width=1.1,
+                        annotation_text=f"{'BUY' if _is_b_mc else 'SELL'} ₹{_mc_ent:.1f} {_st_tag}",
+                        annotation_position="top left",
+                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                        annotation_bgcolor=_ent_col, **rc
+                    )
+                    min_val, max_val = min(min_val, _mc_ent), max(max_val, _mc_ent)
+
+                if _mc_sl > 0:
+                    fig.add_hline(
+                        y=_mc_sl, line_dash="dot", line_color="#ff5252", line_width=1.1,
+                        annotation_text=f"SL ₹{_mc_sl:.1f}",
+                        annotation_position="bottom left" if _is_b_mc else "top left",
+                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                        annotation_bgcolor="#ff6b6b", **rc
+                    )
+                    min_val, max_val = min(min_val, _mc_sl), max(max_val, _mc_sl)
+
+                if _mc_tg > 0:
+                    fig.add_hline(
+                        y=_mc_tg, line_dash="dot", line_color="#00e676", line_width=1.1,
+                        annotation_text=f"TGT ₹{_mc_tg:.1f}",
+                        annotation_position="top right" if _is_b_mc else "bottom right",
+                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                        annotation_bgcolor="#00e676", **rc
+                    )
+                    min_val, max_val = min(min_val, _mc_tg), max(max_val, _mc_tg)
 
             elif (
                 timeframe == "Intraday (5m)"
