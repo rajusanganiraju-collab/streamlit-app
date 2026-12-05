@@ -8344,7 +8344,7 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
                 bgcolor=ent_col, borderpad=2
             )
 
-        # 2. SL Line (5m lo dooram unte bottom-left badge -> candles shrink avvavu)
+        # 2. SL Line (BUY -> bottom-left | SELL -> top-left below title)
         if (not is_5m) or ((c_low - c_pad) <= sl_p <= (c_high + c_pad)):
             fig.add_hline(
                 y=sl_p, line_dash="dot", line_color="#ff5252", line_width=1.1,
@@ -8356,13 +8356,13 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
         else:
             fig.add_annotation(
                 text=f"SL ₹{sl_p:.1f} (-{sl_pct:.1f}%)",
-                xref="paper", yref="paper", x=0.01, y=0.02,
-                xanchor="left", yanchor="bottom", showarrow=False,
+                xref="paper", yref="paper", x=0.01, y=(0.02 if is_b else 0.79),
+                xanchor="left", yanchor=("bottom" if is_b else "top"), showarrow=False,
                 font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
                 bgcolor="#ff6b6b", borderpad=2
             )
 
-        # 3. TGT Line (5m lo dooram unte bottom-right badge -> title overlap & shrink undavu)
+        # 3. TGT Line (BUY -> top-right below title | SELL -> bottom-right)
         if (not is_5m) or ((c_low - c_pad) <= tgt_p <= (c_high + c_pad)):
             fig.add_hline(
                 y=tgt_p, line_dash="dot", line_color="#00e676", line_width=1.1,
@@ -8374,8 +8374,8 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
         else:
             fig.add_annotation(
                 text=f"TGT ₹{tgt_p:.1f} (+{tg_pct:.1f}%)",
-                xref="paper", yref="paper", x=0.99, y=0.02,
-                xanchor="right", yanchor="bottom", showarrow=False,
+                xref="paper", yref="paper", x=0.99, y=(0.79 if is_b else 0.02),
+                xanchor="right", yanchor=("top" if is_b else "bottom"), showarrow=False,
                 font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
                 bgcolor="#00e676", borderpad=2
             )
