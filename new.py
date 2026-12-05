@@ -8805,7 +8805,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         period_label = f"Last {days_back} Days ({cutoff_dt.strftime('%d-%b')} to {today_dt.strftime('%d-%b')})"
 
     if not raw_filtered:
-        st.info("🔔 Ee period lo saved 5m alerts levu. Market open (9:20 AM – 1:45 PM) lo A+ setups dorikite automatic ga Google Sheet (Trading_DB -> 5m_Alerts_History) lo save avtayi.")
+        st.info("🔔 Ee period lo saved 5m alerts levu. Market open (10:00 AM – 2:00 PM) lo A+ setups dorikite automatic ga Google Sheet (Trading_DB -> 5m_Alerts_History) lo save avtayi.")
         return
 
     # Normalize EOD statuses, clean after-market timestamps & compute exact Gross P&L, Trading Charges & Net P&L
