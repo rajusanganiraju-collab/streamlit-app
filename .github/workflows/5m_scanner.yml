@@ -9,6 +9,7 @@ on:
 jobs:
   run-scanner:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          pip install yfinance pandas numpy requests gspread google-auth
+          pip install yfinance pandas numpy requests gspread google-auth tzdata
 
       - name: Run 5m Scanner Bot
         env:
