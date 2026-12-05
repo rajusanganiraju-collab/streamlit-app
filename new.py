@@ -8209,26 +8209,62 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                     line_width=1.0, opacity=0.28, layer="below", **rc_kw
                 )
 
-        fig.add_hline(
-            y=lz["entry"], line_dash="dot", line_color=ent_col, line_width=1.1,
-            annotation_text=ent_lbl, annotation_position="top left",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor=ent_col, **rc_kw
-        )
-        fig.add_hline(
-            y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.1,
-            annotation_text=f"SL{att_sfx} ₹{lz['sl']:.1f}",
-            annotation_position="bottom left" if lz["is_b"] else "top left",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor="#ff6b6b", **rc_kw
-        )
-        fig.add_hline(
-            y=lz["tgt"], line_dash="dot", line_color="#00e676", line_width=1.1,
-            annotation_text=f"TGT{att_sfx} ₹{lz['tgt']:.1f}",
-            annotation_position="top right" if lz["is_b"] else "bottom right",
-            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-            annotation_bgcolor="#00e676", **rc_kw
-        )
+        _c_lo = float(df_chart["Low"].min())
+        _c_hi = float(df_chart["High"].max())
+        _pad_lo = max((_c_hi - _c_lo) * 0.18, lz["entry"] * 0.002)
+        _pad_hi = max((_c_hi - _c_lo) * 0.14, lz["entry"] * 0.002)
+
+        # 1. BUY / SELL Entry Line (Range lo unte dotted line, dooram unte badge)
+        if (_c_lo - _pad_lo) <= lz["entry"] <= (_c_hi + _pad_hi):
+            fig.add_hline(
+                y=lz["entry"], line_dash="dot", line_color=ent_col, line_width=1.1,
+                annotation_text=ent_lbl, annotation_position="top left",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor=ent_col, **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=ent_lbl, xref="paper", yref="paper", x=0.50, y=0.02,
+                xanchor="center", yanchor="bottom", showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor=ent_col, borderpad=2
+            )
+
+        # 2. SL Line (BUY -> bottom-left | SELL -> top-left below title)
+        if (_c_lo - _pad_lo) <= lz["sl"] <= (_c_hi + _pad_hi):
+            fig.add_hline(
+                y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.1,
+                annotation_text=f"SL{att_sfx} ₹{lz['sl']:.1f}",
+                annotation_position="bottom left" if lz["is_b"] else "top left",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor="#ff6b6b", **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=f"SL{att_sfx} ₹{lz['sl']:.1f}",
+                xref="paper", yref="paper", x=0.01, y=(0.02 if lz["is_b"] else 0.79),
+                xanchor="left", yanchor=("bottom" if lz["is_b"] else "top"), showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor="#ff6b6b", borderpad=2
+            )
+
+        # 3. TGT Line (BUY -> top-right below title | SELL -> bottom-right)
+        if (_c_lo - _pad_lo) <= lz["tgt"] <= (_c_hi + _pad_hi):
+            fig.add_hline(
+                y=lz["tgt"], line_dash="dot", line_color="#00e676", line_width=1.1,
+                annotation_text=f"TGT{att_sfx} ₹{lz['tgt']:.1f}",
+                annotation_position="top right" if lz["is_b"] else "bottom right",
+                annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                annotation_bgcolor="#00e676", **rc_kw
+            )
+        else:
+            fig.add_annotation(
+                text=f"TGT{att_sfx} ₹{lz['tgt']:.1f}",
+                xref="paper", yref="paper", x=0.99, y=(0.79 if lz["is_b"] else 0.02),
+                xanchor="right", yanchor=("top" if lz["is_b"] else "bottom"), showarrow=False,
+                font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                bgcolor="#00e676", borderpad=2
+            )
         return fig, lz
     except Exception:
         return fig, None
@@ -11484,36 +11520,64 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     except Exception:
                         pass
 
-                # Dotted Entry, SL & TGT Lines (Exact AI Predictions F&O positions & colors)
+                # Dotted Entry, SL & TGT Lines (Non-Shrink Mode: dooram unte corner badges)
+                _c_lo_mc = float(df_chart['Low'].min())
+                _c_hi_mc = float(df_chart['High'].max())
+                _pad_lo_mc = max((_c_hi_mc - _c_lo_mc) * 0.18, _mc_ent * 0.002)
+                _pad_hi_mc = max((_c_hi_mc - _c_lo_mc) * 0.14, _mc_ent * 0.002)
+
                 if _mc_ent > 0:
-                    fig.add_hline(
-                        y=_mc_ent, line_dash="dot", line_color=_ent_col, line_width=1.1,
-                        annotation_text=f"{'BUY' if _is_b_mc else 'SELL'} ₹{_mc_ent:.1f} {_st_tag}",
-                        annotation_position="top left",
-                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-                        annotation_bgcolor=_ent_col, **rc
-                    )
-                    min_val, max_val = min(min_val, _mc_ent), max(max_val, _mc_ent)
+                    _ent_txt_mc = f"{'BUY' if _is_b_mc else 'SELL'} ₹{_mc_ent:.1f} {_st_tag}"
+                    if (_c_lo_mc - _pad_lo_mc) <= _mc_ent <= (_c_hi_mc + _pad_hi_mc):
+                        fig.add_hline(
+                            y=_mc_ent, line_dash="dot", line_color=_ent_col, line_width=1.1,
+                            annotation_text=_ent_txt_mc, annotation_position="top left",
+                            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            annotation_bgcolor=_ent_col, **rc
+                        )
+                    else:
+                        fig.add_annotation(
+                            text=_ent_txt_mc, xref="paper", yref="paper", x=0.50, y=0.02,
+                            xanchor="center", yanchor="bottom", showarrow=False,
+                            font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            bgcolor=_ent_col, borderpad=2
+                        )
 
                 if _mc_sl > 0:
-                    fig.add_hline(
-                        y=_mc_sl, line_dash="dot", line_color="#ff5252", line_width=1.1,
-                        annotation_text=f"SL ₹{_mc_sl:.1f}",
-                        annotation_position="bottom left" if _is_b_mc else "top left",
-                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-                        annotation_bgcolor="#ff6b6b", **rc
-                    )
-                    min_val, max_val = min(min_val, _mc_sl), max(max_val, _mc_sl)
+                    if (_c_lo_mc - _pad_lo_mc) <= _mc_sl <= (_c_hi_mc + _pad_hi_mc):
+                        fig.add_hline(
+                            y=_mc_sl, line_dash="dot", line_color="#ff5252", line_width=1.1,
+                            annotation_text=f"SL ₹{_mc_sl:.1f}",
+                            annotation_position="bottom left" if _is_b_mc else "top left",
+                            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            annotation_bgcolor="#ff6b6b", **rc
+                        )
+                    else:
+                        fig.add_annotation(
+                            text=f"SL ₹{_mc_sl:.1f}",
+                            xref="paper", yref="paper", x=0.01, y=(0.02 if _is_b_mc else 0.79),
+                            xanchor="left", yanchor=("bottom" if _is_b_mc else "top"), showarrow=False,
+                            font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            bgcolor="#ff6b6b", borderpad=2
+                        )
 
                 if _mc_tg > 0:
-                    fig.add_hline(
-                        y=_mc_tg, line_dash="dot", line_color="#00e676", line_width=1.1,
-                        annotation_text=f"TGT ₹{_mc_tg:.1f}",
-                        annotation_position="top right" if _is_b_mc else "bottom right",
-                        annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
-                        annotation_bgcolor="#00e676", **rc
-                    )
-                    min_val, max_val = min(min_val, _mc_tg), max(max_val, _mc_tg)
+                    if (_c_lo_mc - _pad_lo_mc) <= _mc_tg <= (_c_hi_mc + _pad_hi_mc):
+                        fig.add_hline(
+                            y=_mc_tg, line_dash="dot", line_color="#00e676", line_width=1.1,
+                            annotation_text=f"TGT ₹{_mc_tg:.1f}",
+                            annotation_position="top right" if _is_b_mc else "bottom right",
+                            annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            annotation_bgcolor="#00e676", **rc
+                        )
+                    else:
+                        fig.add_annotation(
+                            text=f"TGT ₹{_mc_tg:.1f}",
+                            xref="paper", yref="paper", x=0.99, y=(0.79 if _is_b_mc else 0.02),
+                            xanchor="right", yanchor=("top" if _is_b_mc else "bottom"), showarrow=False,
+                            font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
+                            bgcolor="#00e676", borderpad=2
+                        )
 
             elif (
                 timeframe == "Intraday (5m)"
@@ -11535,9 +11599,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     row=row,
                     rc=rc,
                 )
-                if _lz:
-                    min_val = min(min_val, _lz["sl"], _lz["tgt"], _lz["z_low"])
-                    max_val = max(max_val, _lz["sl"], _lz["tgt"], _lz["z_high"])
+                
             elif (
                 timeframe in ("Intraday (5m)", "Daily Chart", "Weekly Chart")
                 and fetch_sym != "^VWAP_BS"
