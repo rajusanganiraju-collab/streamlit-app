@@ -8234,78 +8234,89 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         return fig, None
 
 def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row=None, rc=None):
-    """Legendary & Swing Strategies kosam Daily/Weekly chart meeda strategy-specific BUY/SELL, SL & TGT lines draw chestundi."""
+    """Legendary & Swing Strategies kosam Daily Swing BUY/SELL, SL & TGT ni lock chesi Daily, Weekly & Intraday (5m) annitlo chupistundi."""
     try:
         if fig is None or df_chart is None or df_chart.empty or row is None:
             return fig, None
 
         rc_kw = rc if isinstance(rc, dict) else {}
+        today_k = now_ist().strftime("%Y-%m-%d") + "_leg_v1"
+        leg_store = _SS.setdefault("legendary_locked_zones", {})
+        if _SS.get("legendary_zone_date") != today_k:
+            leg_store.clear()
+            _SS["legendary_zone_date"] = today_k
+
         strat_u = str(strat_name or "").upper()
-        is_sell = any(k in strat_u for k in ("🔴", "52WL", "SELL", "DOWN", "STAGE 4"))
-        is_b = not is_sell
+        sym_clean = str(sym).strip().upper()
+        lock_key = f"{sym_clean}_{strat_u}"
 
-        ltp = float(row.get("P", df_chart["Close"].iloc[-1]) or df_chart["Close"].iloc[-1])
-        atr = float(row.get("ATR", 0) or 0)
-        if atr <= 0:
-            atr = max(float((df_chart["High"] - df_chart["Low"]).tail(14).mean()), ltp * 0.02)
+        if lock_key not in leg_store:
+            is_sell = any(k in strat_u for k in ("🔴", "52WL", "SELL", "DOWN", "STAGE 4"))
+            is_b = not is_sell
 
-        ema20 = float(row.get("EMA20", 0) or 0)
-        sma20 = float(row.get("SMA20", 0) or 0)
-        sma50 = float(row.get("SMA50", 0) or 0)
-        sma150 = float(row.get("SMA150", 0) or 0)
-        box_top = float(row.get("Box_Top20", 0) or 0)
-        box_bot = float(row.get("Box_Bot20", 0) or 0)
-        h52 = float(row.get("High52W", 0) or 0)
-        l52 = float(row.get("Low52W", 0) or 0)
+            ltp = float(row.get("P", df_chart["Close"].iloc[-1]) or df_chart["Close"].iloc[-1])
+            atr = float(row.get("ATR", 0) or 0)
+            if atr <= 0:
+                atr = max(ltp * 0.025, 1.0)
 
-        entry_p = round(ltp, 2)
+            ema20 = float(row.get("EMA20", 0) or 0)
+            sma20 = float(row.get("SMA20", 0) or 0)
+            sma50 = float(row.get("SMA50", 0) or 0)
+            sma150 = float(row.get("SMA150", 0) or 0)
+            box_top = float(row.get("Box_Top20", 0) or 0)
+            box_bot = float(row.get("Box_Bot20", 0) or 0)
+            h52 = float(row.get("High52W", 0) or 0)
+            l52 = float(row.get("Low52W", 0) or 0)
 
-        if is_b:
-            if "DARVAS" in strat_u and box_top > 0 and box_bot > 0:
-                entry_p = round(max(ltp, box_top) if "BREAKOUT" in strat_u else ltp, 2)
-                raw_sl = box_bot
-                rr_mult = 2.5
-            elif "VCP" in strat_u:
-                raw_sl = max(box_bot, entry_p - 1.5 * atr) if box_bot > 0 else (entry_p - 1.5 * atr)
-                rr_mult = 2.5
-            elif "HOLY GRAIL" in strat_u and ema20 > 0:
-                raw_sl = ema20 - (0.5 * atr)
-                rr_mult = 2.5
-            elif "RSI(2)" in strat_u:
-                raw_sl = entry_p - (1.5 * atr)
-                rr_mult = 1.8
-            elif "STAGE 2" in strat_u:
-                raw_sl = (sma50 - 0.5 * atr) if (sma50 > 0 and sma50 < entry_p) else (entry_p - 2.0 * atr)
-                rr_mult = 3.0
-            elif "ZANGER" in strat_u:
-                raw_sl = entry_p - (1.5 * atr)
-                rr_mult = 3.0
-            elif "KING" in strat_u or "SMA BASE" in strat_u:
-                sup_ma = sma50 if (sma50 > 0 and sma50 <= entry_p * 1.02) else (sma150 if sma150 > 0 else entry_p - 1.5 * atr)
-                raw_sl = sup_ma - (0.5 * atr)
-                rr_mult = 2.5
+            entry_p = round(ltp, 2)
+
+            if is_b:
+                if "DARVAS" in strat_u and box_top > 0 and box_bot > 0:
+                    entry_p = round(max(ltp, box_top) if "BREAKOUT" in strat_u else ltp, 2)
+                    raw_sl = box_bot
+                    rr_mult = 2.5
+                elif "VCP" in strat_u:
+                    raw_sl = max(box_bot, entry_p - 1.5 * atr) if box_bot > 0 else (entry_p - 1.5 * atr)
+                    rr_mult = 2.5
+                elif "HOLY GRAIL" in strat_u and ema20 > 0:
+                    raw_sl = ema20 - (0.5 * atr)
+                    rr_mult = 2.5
+                elif "RSI(2)" in strat_u:
+                    raw_sl = entry_p - (1.5 * atr)
+                    rr_mult = 1.8
+                elif "STAGE 2" in strat_u:
+                    raw_sl = (sma50 - 0.5 * atr) if (sma50 > 0 and sma50 < entry_p) else (entry_p - 2.0 * atr)
+                    rr_mult = 3.0
+                elif "ZANGER" in strat_u:
+                    raw_sl = entry_p - (1.5 * atr)
+                    rr_mult = 3.0
+                elif "KING" in strat_u or "SMA BASE" in strat_u:
+                    sup_ma = sma50 if (sma50 > 0 and sma50 <= entry_p * 1.02) else (sma150 if sma150 > 0 else entry_p - 1.5 * atr)
+                    raw_sl = sup_ma - (0.5 * atr)
+                    rr_mult = 2.5
+                else:
+                    raw_sl = entry_p - (1.5 * atr)
+                    rr_mult = 2.5
+
+                risk = float(np.clip(entry_p - raw_sl, entry_p * 0.02, entry_p * 0.08))
+                sl_p = round(entry_p - risk, 2)
+                tgt_p = round(entry_p + (risk * rr_mult), 2)
+
+                if "RSI(2)" in strat_u and sma20 > entry_p * 1.02:
+                    tgt_p = round(sma20, 2)
+                elif ("HOLY GRAIL" in strat_u or "52WH" in strat_u) and h52 > entry_p * 1.04:
+                    tgt_p = round(max(tgt_p, h52), 2)
             else:
-                # Inst-Acc, Pocket-Pivot, 52WH Pullback
-                raw_sl = entry_p - (1.5 * atr)
-                rr_mult = 2.5
+                risk = float(np.clip(1.5 * atr, entry_p * 0.02, entry_p * 0.08))
+                sl_p = round(entry_p + risk, 2)
+                tgt_p = round(entry_p - (risk * 2.5), 2)
+                if l52 > 0 and l52 < entry_p * 0.96:
+                    tgt_p = round(min(tgt_p, l52), 2)
 
-            # Safe Swing Risk Clamp (min 2%, max 8%)
-            risk = float(np.clip(entry_p - raw_sl, entry_p * 0.02, entry_p * 0.08))
-            sl_p = round(entry_p - risk, 2)
-            tgt_p = round(entry_p + (risk * rr_mult), 2)
+            leg_store[lock_key] = {"is_b": is_b, "entry": entry_p, "sl": sl_p, "tgt": tgt_p}
 
-            if "RSI(2)" in strat_u and sma20 > entry_p * 1.02:
-                tgt_p = round(sma20, 2)
-            elif ("HOLY GRAIL" in strat_u or "52WH" in strat_u) and h52 > entry_p * 1.04:
-                tgt_p = round(max(tgt_p, h52), 2)
-        else:
-            # 52WL Breakdown (SELL)
-            risk = float(np.clip(1.5 * atr, entry_p * 0.02, entry_p * 0.08))
-            sl_p = round(entry_p + risk, 2)
-            tgt_p = round(entry_p - (risk * 2.5), 2)
-            if l52 > 0 and l52 < entry_p * 0.96:
-                tgt_p = round(min(tgt_p, l52), 2)
-
+        lz = leg_store[lock_key]
+        is_b, entry_p, sl_p, tgt_p = lz["is_b"], lz["entry"], lz["sl"], lz["tgt"]
         ent_col = "#00e5ff" if is_b else "#ff9100"
         sl_pct = abs(entry_p - sl_p) / max(entry_p, 1.0) * 100.0
         tg_pct = abs(tgt_p - entry_p) / max(entry_p, 1.0) * 100.0
@@ -8331,7 +8342,7 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
             annotation_bgcolor="#00e676", **rc_kw
         )
-        return fig, {"entry": entry_p, "sl": sl_p, "tgt": tgt_p}
+        return fig, lz
     except Exception:
         return fig, None
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
@@ -11470,7 +11481,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 timeframe == "Intraday (5m)"
                 and fetch_sym != "^VWAP_BS"
                 and key_suffix in ("main_buy", "main_sell", "pin", "search")
-                and ("AI Predictions" in str(_UI.get("watchlist_mode", "")) or str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈"))
+                and "AI Predictions" in str(_UI.get("watchlist_mode", ""))
             ):
                 _ai_side = (
                     "SELL"
@@ -11490,7 +11501,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     min_val = min(min_val, _lz["sl"], _lz["tgt"], _lz["z_low"])
                     max_val = max(max_val, _lz["sl"], _lz["tgt"], _lz["z_high"])
             elif (
-                timeframe in ("Daily Chart", "Weekly Chart")
+                timeframe in ("Intraday (5m)", "Daily Chart", "Weekly Chart"
                 and fetch_sym != "^VWAP_BS"
                 and key_suffix in ("main_buy", "main_sell", "pin", "search")
                 and str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈")
