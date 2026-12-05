@@ -7978,13 +7978,13 @@ def _refresh_locked_alerts_live(df_universe):
         key=lambda x: (-float(x.get('lock_ts', 0)), -x.get('prob', 0))
     )
 def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name="", row=None, rc=None):
-    """Locks BUY/SELL, SL & TGT strictly from 10:00 AM - 02:00 PM closed 5m candles + shows LIVE / FAR / TGT / SL."""
+    """Locks BUY/SELL, SL & TGT (10:00 AM - 02:00 PM) + SL hit ayyaka 10m cooldown taruvata fresh Re-Entry (#2) lines istundi."""
     try:
         if fig is None or df_chart is None or df_chart.empty:
             return fig, None
 
         rc_kw = rc if isinstance(rc, dict) else {}
-        today_k = now_ist().strftime("%Y-%m-%d") + "_v5_10to2"
+        today_k = now_ist().strftime("%Y-%m-%d") + "_v6_reentry"
         zone_store = _SS.setdefault("ai_pred_locked_zones", {})
         if _SS.get("ai_pred_zone_date") != today_k:
             zone_store.clear()
@@ -7992,7 +7992,8 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
 
         side_u = str(side).upper()
         is_b = any(k in side_u for k in ("BUY", "BULL", "LONG", "POS", "UP"))
-        lock_key = f"{str(sym).strip().upper()}_{'BUY' if is_b else 'SELL'}"
+        sym_clean = str(sym).strip().upper()
+        lock_key = f"{sym_clean}_{'BUY' if is_b else 'SELL'}"
 
         d = df_chart.copy()
         if len(d) >= 2 and isinstance(d.index, pd.DatetimeIndex):
@@ -8001,7 +8002,7 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         if d.empty or not isinstance(d.index, pd.DatetimeIndex):
             return fig, None
 
-        # Live market lo unclosed candle skip cheyadam
+        # Live market lo running unclosed candle ni skip cheyadam
         d_sig = d.iloc[:-1] if (is_market_open() and len(d) > 2) else d
 
         # Strict 10:00 AM (600m) to 02:00 PM (840m) signal window
@@ -8020,7 +8021,11 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
             else:
                 vwap_s = tp.expanding().mean()
 
-        ema10_s = d_sig["EMA_10"].ffill().bfill() if ("EMA_10" in d_sig.columns and d_sig["EMA_10"].notna().any()) else d_sig["Close"].ewm(span=10, adjust=False).mean()
+        ema10_s = (
+            d_sig["EMA_10"].ffill().bfill()
+            if ("EMA_10" in d_sig.columns and d_sig["EMA_10"].notna().any())
+            else d_sig["Close"].ewm(span=10, adjust=False).mean()
+        )
         if "ATR_13" in d_sig.columns and d_sig["ATR_13"].notna().any():
             atr_s = d_sig["ATR_13"].ffill().bfill()
         else:
@@ -8029,14 +8034,78 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         vol_s = d_sig["Volume"].fillna(0.0) if "Volume" in d_sig.columns else pd.Series(0.0, index=d_sig.index)
         vol_sma = vol_s.rolling(12, min_periods=1).mean()
         strat_u = str(strat_name).upper()
+        vwap_cond = (d_sig["Close"] >= vwap_s) if is_b else (d_sig["Close"] <= vwap_s)
 
+        def _build_zone(sig_idx, attempt_no=1, prev_sl_ts=None):
+            sig_ts = d_sig.index[sig_idx]
+            sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p")
+            ltp_sig = float(d_sig["Close"].iloc[sig_idx])
+            vw = float(vwap_s.iloc[sig_idx]) if float(vwap_s.iloc[sig_idx]) > 0 else ltp_sig
+            em = float(ema10_s.iloc[sig_idx]) if float(ema10_s.iloc[sig_idx]) > 0 else vw
+            atr = max(float(atr_s.iloc[sig_idx]), ltp_sig * 0.003)
+            hi_till = float(d_sig["High"].iloc[:sig_idx + 1].max())
+            lo_till = float(d_sig["Low"].iloc[:sig_idx + 1].min())
+            is_breakout = any(k in strat_u for k in ("BO", "ORB", "GAP", "DUMP", "BREAK", "10EMA", "TREND", "CVD"))
+
+            if is_b:
+                z_low = round(min(vw, em) - (0.20 * atr), 2)
+                z_high = round(max(vw, em) + (0.35 * atr), 2)
+                entry_p = round(ltp_sig, 2) if (is_breakout or attempt_no > 1 or ltp_sig <= z_high) else round(max(vw, em), 2)
+                risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
+                sl_p = round(entry_p - risk, 2)
+                tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
+            else:
+                z_low = round(min(vw, em) - (0.35 * atr), 2)
+                z_high = round(max(vw, em) + (0.20 * atr), 2)
+                entry_p = round(ltp_sig, 2) if (is_breakout or attempt_no > 1 or ltp_sig >= z_low) else round(min(vw, em), 2)
+                risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
+                sl_p = round(entry_p + risk, 2)
+                tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
+
+            return {
+                "is_b": is_b, "z_low": z_low, "z_high": z_high,
+                "entry": entry_p, "sl": sl_p, "tgt": tgt_p,
+                "sig_ts": sig_ts, "sig_time": sig_time,
+                "attempt": attempt_no, "prev_sl_ts": prev_sl_ts
+            }
+
+        def _check_outcome(z_obj):
+            d_post = d[d.index > z_obj["sig_ts"]] if z_obj.get("sig_ts") is not None else pd.DataFrame()
+            if d_post.empty:
+                return "LIVE", None
+            if z_obj["is_b"]:
+                t_bars = d_post[d_post["High"] >= z_obj["tgt"]]
+                s_bars = d_post[d_post["Low"] <= z_obj["sl"]]
+            else:
+                t_bars = d_post[d_post["Low"] <= z_obj["tgt"]]
+                s_bars = d_post[d_post["High"] >= z_obj["sl"]]
+            t_ts = t_bars.index[0] if not t_bars.empty else None
+            s_ts = s_bars.index[0] if not s_bars.empty else None
+            if t_ts is not None and (s_ts is None or t_ts <= s_ts):
+                return "TGT", t_ts
+            if s_ts is not None:
+                return "SL", s_ts
+            return "LIVE", None
+
+        def _find_fresh_trigger(start_i, require_vol=False):
+            if start_i > win_end:
+                return None
+            for i in range(start_i, win_end + 1):
+                c_i, o_i = float(d_sig["Close"].iloc[i]), float(d_sig["Open"].iloc[i])
+                vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
+                dir_ok = (c_i > vw_i and c_i > em_i and c_i > o_i) if is_b else (c_i < vw_i and c_i < em_i and c_i < o_i)
+                if not dir_ok:
+                    continue
+                if (not require_vol) or float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.05:
+                    return i
+            return None
+
+        # 1. Attempt #1 Lock
         if lock_key not in zone_store:
-            vwap_cond = (d_sig["Close"] >= vwap_s) if is_b else (d_sig["Close"] <= vwap_s)
             win_valid = [i for i in range(win_start, win_end + 1) if bool(vwap_cond.iloc[i])]
             if not win_valid:
                 return fig, None
 
-            # 10 AM - 2 PM window lopala current VWAP trend leg start kanukkovadam
             vwap_start = win_valid[-1]
             while vwap_start > win_start:
                 if bool(vwap_cond.iloc[vwap_start - 1]):
@@ -8063,127 +8132,83 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
                 else:
                     in_win_f = [i for i in flips if win_start <= i <= win_end]
                     sig_idx = in_win_f[0] if in_win_f else scan_from
-
             elif ("ORB" in strat_u or "1-HR" in strat_u) and len(d_sig) > 12:
                 orb_h = float(d_sig["High"].iloc[:12].max())
                 orb_l = float(d_sig["Low"].iloc[:12].min())
-                orb_from = max(12, win_start)
-                found_orb = False
-                for i in range(orb_from, win_end + 1):
+                for i in range(max(12, win_start), win_end + 1):
                     c_i = float(d_sig["Close"].iloc[i])
                     if (is_b and c_i > orb_h) or ((not is_b) and c_i < orb_l):
                         sig_idx = i
-                        found_orb = True
                         break
-                if not found_orb:
-                    sig_idx = scan_from
-
             elif any(k in strat_u for k in ("DIP", "BOUNCE", "REJECT")):
-                found_dip = False
                 for i in range(scan_from, win_end + 1):
                     vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
                     if is_b and float(d_sig["Low"].iloc[i]) <= max(vw_i, em_i) * 1.004 and float(d_sig["Close"].iloc[i]) > em_i and float(d_sig["Close"].iloc[i]) >= float(d_sig["Open"].iloc[i]):
                         sig_idx = i
-                        found_dip = True
                         break
                     elif (not is_b) and float(d_sig["High"].iloc[i]) >= min(vw_i, em_i) * 0.996 and float(d_sig["Close"].iloc[i]) < em_i and float(d_sig["Close"].iloc[i]) <= float(d_sig["Open"].iloc[i]):
                         sig_idx = i
-                        found_dip = True
                         break
-                if not found_dip:
-                    sig_idx = scan_from
-
             else:
-                found_tr = False
-                for i in range(scan_from, win_end + 1):
-                    c_i, o_i = float(d_sig["Close"].iloc[i]), float(d_sig["Open"].iloc[i])
-                    vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
-                    dir_ok = (c_i >= vw_i and c_i >= em_i and c_i >= o_i) if is_b else (c_i <= vw_i and c_i <= em_i and c_i <= o_i)
-                    vol_ok = (vwap_start > win_start) or (float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.15)
-                    if dir_ok and vol_ok:
-                        sig_idx = i
-                        found_tr = True
-                        break
-                if not found_tr:
-                    sig_idx = scan_from
+                found_i = _find_fresh_trigger(scan_from, require_vol=(vwap_start == win_start))
+                if found_i is not None:
+                    sig_idx = found_i
 
             sig_idx = max(win_start, min(win_end, int(sig_idx)))
-            sig_ts = d_sig.index[sig_idx]
-            sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p")
+            zone_store[lock_key] = _build_zone(sig_idx, attempt_no=1)
 
-            ltp_sig = float(d_sig["Close"].iloc[sig_idx])
-            vw = float(vwap_s.iloc[sig_idx]) if float(vwap_s.iloc[sig_idx]) > 0 else ltp_sig
-            em = float(ema10_s.iloc[sig_idx]) if float(ema10_s.iloc[sig_idx]) > 0 else vw
-            atr = max(float(atr_s.iloc[sig_idx]), ltp_sig * 0.003)
-            hi_till = float(d_sig["High"].iloc[:sig_idx + 1].max())
-            lo_till = float(d_sig["Low"].iloc[:sig_idx + 1].min())
-            is_breakout = any(k in strat_u for k in ("BO", "ORB", "GAP", "DUMP", "BREAK", "10EMA", "TREND", "CVD"))
-
-            if is_b:
-                z_low = round(min(vw, em) - (0.20 * atr), 2)
-                z_high = round(max(vw, em) + (0.35 * atr), 2)
-                entry_p = round(ltp_sig, 2) if (is_breakout or ltp_sig <= z_high) else round(max(vw, em), 2)
-                risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
-                sl_p = round(entry_p - risk, 2)
-                tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
-            else:
-                z_low = round(min(vw, em) - (0.35 * atr), 2)
-                z_high = round(max(vw, em) + (0.20 * atr), 2)
-                entry_p = round(ltp_sig, 2) if (is_breakout or ltp_sig >= z_low) else round(min(vw, em), 2)
-                risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
-                sl_p = round(entry_p + risk, 2)
-                tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
-
-            zone_store[lock_key] = {
-                "is_b": is_b, "z_low": z_low, "z_high": z_high,
-                "entry": entry_p, "sl": sl_p, "tgt": tgt_p,
-                "sig_ts": sig_ts, "sig_time": sig_time
-            }
-
+        # 2. 🔄 SL HIT RE-ENTRY (10m Cooldown taruvata fresh BUY#2 / SELL#2)
         lz = zone_store[lock_key]
+        out_code, hit_ts = _check_outcome(lz)
+
+        if out_code == "SL" and lz.get("attempt", 1) < 2 and hit_ts is not None:
+            after_sl_idxs = [i for i, ts in enumerate(d_sig.index) if ts > hit_ts]
+            if len(after_sl_idxs) >= 2:  # 2 candles = 10 mins cooldown
+                re_start = max(win_start, after_sl_idxs[1])
+                re_idx = _find_fresh_trigger(re_start, require_vol=True)
+                if re_idx is not None:
+                    lz = _build_zone(re_idx, attempt_no=2, prev_sl_ts=hit_ts)
+                    zone_store[lock_key] = lz
+                    out_code, hit_ts = _check_outcome(lz)
+
         ent_col = "#00e5ff" if lz["is_b"] else "#ff9100"
-        sig_tm_lbl = lz.get("sig_time", "")
-
-        st_tag = "⚡LIVE"
-        d_post = d[d.index > lz["sig_ts"]] if lz.get("sig_ts") is not None else pd.DataFrame()
         cur_ltp = float(d["Close"].iloc[-1])
-        if not d_post.empty:
-            if lz["is_b"]:
-                t_bars = d_post[d_post["High"] >= lz["tgt"]]
-                s_bars = d_post[d_post["Low"] <= lz["sl"]]
-            else:
-                t_bars = d_post[d_post["Low"] <= lz["tgt"]]
-                s_bars = d_post[d_post["High"] >= lz["sl"]]
 
-            t_ts = t_bars.index[0] if not t_bars.empty else None
-            s_ts = s_bars.index[0] if not s_bars.empty else None
+        if out_code == "TGT":
+            st_tag = "🎯TGT"
+        elif out_code == "SL":
+            st_tag = "🛑SL"
+        else:
+            moved_pct = ((cur_ltp - lz["entry"]) / lz["entry"]) if lz["is_b"] else ((lz["entry"] - cur_ltp) / lz["entry"])
+            st_tag = "⚠️FAR" if moved_pct >= 0.008 else "⚡LIVE"
 
-            if t_ts is not None and (s_ts is None or t_ts <= s_ts):
-                st_tag = "🎯TGT"
-            elif s_ts is not None:
-                st_tag = "🛑SL"
-            else:
-                moved_pct = ((cur_ltp - lz["entry"]) / lz["entry"]) if lz["is_b"] else ((lz["entry"] - cur_ltp) / lz["entry"])
-                if moved_pct >= 0.008:
-                    st_tag = "⚠️FAR"
+        att_sfx = f"#{lz['attempt']}" if lz.get("attempt", 1) > 1 else ""
+        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'}{att_sfx} ₹{lz['entry']:.1f} {st_tag}"
 
-        ent_lbl = f"{'BUY' if lz['is_b'] else 'SELL'} ₹{lz['entry']:.1f} {st_tag}"
+        # Mundu hit ayina SL#1 daggara chinna marker
+        if lz.get("prev_sl_ts") is not None:
+            _sl1_arr = np.where(df_chart.index == lz["prev_sl_ts"])[0]
+            if len(_sl1_arr) > 0:
+                _sx1 = int(_sl1_arr[0])
+                if 0 <= _sx1 < len(df_chart):
+                    fig.add_annotation(
+                        x=_sx1,
+                        y=float(df_chart["Low"].iloc[_sx1]) if lz["is_b"] else float(df_chart["High"].iloc[_sx1]),
+                        text="✖SL1", showarrow=False,
+                        yanchor="top" if lz["is_b"] else "bottom",
+                        font=dict(size=8, color="#ff6b6b", family="monospace"),
+                        **rc_kw
+                    )
 
-        # Exact trigger candle daggara dim light-color vertical line (candles venuka subtle ga kanipistundi)
         _pos_arr = np.where(df_chart.index == lz.get("sig_ts"))[0] if lz.get("sig_ts") is not None else []
         if len(_pos_arr) > 0:
             sig_x = int(_pos_arr[0])
             if 0 <= sig_x < len(df_chart):
                 fig.add_vline(
-                    x=sig_x,
-                    line_dash="dot",
-                    line_color="#cbd5e1",
-                    line_width=1.0,
-                    opacity=0.28,
-                    layer="below",
-                    **rc_kw
+                    x=sig_x, line_dash="dot", line_color="#cbd5e1",
+                    line_width=1.0, opacity=0.28, layer="below", **rc_kw
                 )
-        # BUY/SELL, SL & TGT mooditiki oke laaga small dotted lines (Green/Red background removed)
+
         fig.add_hline(
             y=lz["entry"], line_dash="dot", line_color=ent_col, line_width=1.1,
             annotation_text=ent_lbl, annotation_position="top left",
@@ -8192,14 +8217,14 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
         )
         fig.add_hline(
             y=lz["sl"], line_dash="dot", line_color="#ff5252", line_width=1.1,
-            annotation_text=f"SL ₹{lz['sl']:.1f}",
+            annotation_text=f"SL{att_sfx} ₹{lz['sl']:.1f}",
             annotation_position="bottom left" if lz["is_b"] else "top left",
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
             annotation_bgcolor="#ff6b6b", **rc_kw
         )
         fig.add_hline(
             y=lz["tgt"], line_dash="dot", line_color="#00e676", line_width=1.1,
-            annotation_text=f"TGT ₹{lz['tgt']:.1f}",
+            annotation_text=f"TGT{att_sfx} ₹{lz['tgt']:.1f}",
             annotation_position="top right" if lz["is_b"] else "bottom right",
             annotation_font=dict(size=8.5, color="#000000", family="monospace", weight="bold"),
             annotation_bgcolor="#00e676", **rc_kw
@@ -9776,7 +9801,7 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
             "PnL_Pct": res["PnL_Pct"],
         })
 
-    if evaluated and latest_sess_date:
+    if evaluated and latest_sess_date and is_market_open():
         _sync_ai_strat_to_sheet(latest_sess_date, evaluated)
 
     return evaluated, latest_sess_date
