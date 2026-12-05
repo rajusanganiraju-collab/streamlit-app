@@ -11086,7 +11086,7 @@ def _fetch_leg_daily_ohlc_batch(syms_tuple):
     if not tkrs:
         return out
     try:
-        raw = yf.download(tkrs, period="6mo", interval="1d", progress=False, group_by="ticker", threads=8, timeout=15)
+        raw = yf.download(tkrs, period="2y", interval="1d", progress=False, group_by="ticker", threads=8, timeout=15)
         if raw is None or raw.empty:
             return out
         if len(tkrs) == 1:
@@ -11441,7 +11441,7 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
         sel_recs = sel_recs[:ch_lim]
 
         daily_dict = _fetch_leg_daily_ohlc_batch(tuple(r["Symbol"] for r in sel_recs))
-        daily_100 = {k: v.tail(100).copy() for k, v in daily_dict.items() if v is not None and not v.empty}
+        daily_100 = {k: v.tail(250).copy() for k, v in daily_dict.items() if v is not None and not v.empty}
         lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
 
         buy_rows, sell_rows = [], []
