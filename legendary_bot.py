@@ -1,7 +1,7 @@
 import os
 import json
 from io import StringIO
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -12,7 +12,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 # =========================================================
-# 🏆 LEGENDARY SWING EOD BOT (AUTHOR-EXACT RULES EDITION)
+# 🏆 LEGENDARY SWING HYBRID BOT (LIVE TRIGGERS + 3:15 PM PRE-CLOSE + EOD)
 # =========================================================
 SHEET_NAME = "Trading_DB"
 TAB_NAME = "Legendary_Swing_Tracker"
@@ -70,6 +70,25 @@ def now_ist():
     return datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
 
 
+def get_run_mode():
+    """
+    Returns one of:
+    - 'LIVE_INTRADAY' (Mon-Fri 09:15 - 15:05 IST): Fast trigger & SL/TGT checks only
+    - 'PRE_CLOSE'     (Mon-Fri 15:05 - 15:29 IST): Live checks + 3:15 PM 5-SMA Exit Telegram alert
+    - 'EOD'           (After 15:30 IST, weekends, or manual workflow_dispatch): Full EOD eval + new setups scan
+    """
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" or os.environ.get("FORCE_EOD") == "1":
+        return "EOD"
+    n = now_ist()
+    if n.weekday() < 5:
+        t = n.time()
+        if dt_time(9, 15) <= t < dt_time(15, 5):
+            return "LIVE_INTRADAY"
+        if dt_time(15, 5) <= t < dt_time(15, 30):
+            return "PRE_CLOSE"
+    return "EOD"
+
+
 def connect_sheet():
     raw_creds = (
         os.environ.get("GCP_SERVICE_ACCOUNT")
@@ -93,6 +112,41 @@ def connect_sheet():
         ws = sh.add_worksheet(title=TAB_NAME, rows=2000, cols=15)
         ws.update([LEG_COLS])
     return ws
+
+
+def fetch_tv_live_ohlc(syms):
+    """Real-time NSE Open/High/Low/Close via TradingView Scanner for zero-lag intraday trigger checks."""
+    out = {}
+    if not syms:
+        return out
+    try:
+        tickers = [f"NSE:{str(s).upper().strip().replace('&', '_').replace('-', '_')}" for s in syms]
+        sym_lookup = {t: str(s).upper().strip() for t, s in zip(tickers, syms)}
+        payload = {
+            "symbols": {"tickers": tickers, "query": {"types": []}},
+            "columns": ["open", "high", "low", "close", "volume"]
+        }
+        r = requests.post(
+            "https://scanner.tradingview.com/india/scan",
+            json=payload,
+            headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
+            timeout=10
+        )
+        if r.status_code == 200:
+            for item in r.json().get("data", []):
+                s_key = item.get("s", "")
+                d = item.get("d", [])
+                orig_sym = sym_lookup.get(s_key)
+                if orig_sym and len(d) >= 4 and d[3] is not None:
+                    cl = float(d[3])
+                    op = float(d[0]) if d[0] is not None else cl
+                    hi = float(d[1]) if d[1] is not None else max(op, cl)
+                    lo = float(d[2]) if d[2] is not None else min(op, cl)
+                    vol = float(d[4]) if len(d) >= 5 and d[4] is not None else 0.0
+                    out[orig_sym] = {"Open": op, "High": hi, "Low": lo, "Close": cl, "Volume": vol}
+    except Exception:
+        pass
+    return out
 
 
 def fetch_nse_delivery_pct():
@@ -123,6 +177,78 @@ def fetch_nse_delivery_pct():
         except Exception:
             continue
     return {}
+
+
+def add_daily_indicators(df):
+    d = df.copy()
+    d["SMA_5"] = d["Close"].rolling(5).mean()
+    d["SMA_10"] = d["Close"].rolling(10).mean()
+    d["EMA_10"] = d["Close"].ewm(span=10, adjust=False).mean()
+    d["SMA_20"] = d["Close"].rolling(20).mean()
+    d["EMA_20"] = d["Close"].ewm(span=20, adjust=False).mean()
+    d["SMA_50"] = d["Close"].rolling(50).mean()
+    d["SMA_150"] = d["Close"].rolling(150).mean()
+    d["SMA_200"] = d["Close"].rolling(200).mean()
+    d["LOW_10"] = d["Low"].rolling(10).min()
+    return d
+
+
+def fetch_open_only_daily_data(open_syms):
+    """Fast fetch for LIVE_INTRADAY / PRE_CLOSE: downloads only open WAIT/ACTIVE stocks + overlays live TV OHLC."""
+    syms = sorted(list(set(open_syms)))
+    if not syms:
+        return {}, ""
+
+    tkrs = ["^NSEI"] + [f"{s}.NS" for s in syms]
+    raw = yf.download(tkrs, period="1y", interval="1d", progress=False, group_by="ticker", threads=8, timeout=20)
+    if raw is None or raw.empty:
+        return {}, ""
+
+    if len(tkrs) == 1 and not isinstance(raw.columns, pd.MultiIndex):
+        raw.columns = pd.MultiIndex.from_product([tkrs, raw.columns])
+    elif isinstance(raw.columns, pd.MultiIndex) and ("Close" in raw.columns.levels[0] or "Open" in raw.columns.levels[0]):
+        raw = raw.swaplevel(axis=1)
+
+    fetched = set(raw.columns.get_level_values(0)) if isinstance(raw.columns, pd.MultiIndex) else set()
+    latest_mkt_date = ""
+    if "^NSEI" in fetched:
+        n_df = raw["^NSEI"].dropna(subset=["Close"])
+        if not n_df.empty:
+            latest_mkt_date = pd.to_datetime(n_df.index).tz_localize(None)[-1].strftime("%Y-%m-%d")
+
+    tv_live = fetch_tv_live_ohlc(syms)
+    today_dt = now_ist().date()
+    today_ts = pd.Timestamp(today_dt)
+    daily_map = {}
+
+    for sym in syms:
+        tkr = f"{sym}.NS"
+        if tkr not in fetched:
+            continue
+        df = raw[tkr].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+        if df.empty:
+            continue
+        df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+        df = df[~df.index.duplicated(keep="last")].sort_index()
+
+        # Overlay real-time TradingView Open/High/Low/Close onto today's bar
+        if sym in tv_live:
+            lv = tv_live[sym]
+            if today_ts in df.index:
+                df.at[today_ts, "Open"] = lv["Open"]
+                df.at[today_ts, "High"] = max(float(df.at[today_ts, "High"]), lv["High"])
+                df.at[today_ts, "Low"] = min(float(df.at[today_ts, "Low"]), lv["Low"]) if float(df.at[today_ts, "Low"]) > 0 else lv["Low"]
+                df.at[today_ts, "Close"] = lv["Close"]
+                if "Volume" in df.columns and lv["Volume"] > 0:
+                    df.at[today_ts, "Volume"] = lv["Volume"]
+            else:
+                new_bar = pd.DataFrame([lv], index=[today_ts])
+                df = pd.concat([df, new_bar])
+                latest_mkt_date = today_dt.strftime("%Y-%m-%d")
+
+        daily_map[sym] = add_daily_indicators(df)
+
+    return daily_map, latest_mkt_date
 
 
 def fetch_universe_daily_data(extra_syms=None):
@@ -170,18 +296,9 @@ def fetch_universe_daily_data(extra_syms=None):
             df = data[tkr].dropna(subset=["Open", "High", "Low", "Close"]).copy()
             if len(df) < 25:
                 continue
-            df.index = pd.to_datetime(df.index).tz_localize(None)
-
-            # Precompute indicators on Daily OHLC for author-exact trailing & exits
-            df["SMA_5"] = df["Close"].rolling(5).mean()
-            df["SMA_10"] = df["Close"].rolling(10).mean()
-            df["EMA_10"] = df["Close"].ewm(span=10, adjust=False).mean()
-            df["SMA_20"] = df["Close"].rolling(20).mean()
-            df["EMA_20"] = df["Close"].ewm(span=20, adjust=False).mean()
-            df["SMA_50"] = df["Close"].rolling(50).mean()
-            df["SMA_150"] = df["Close"].rolling(150).mean()
-            df["SMA_200"] = df["Close"].rolling(200).mean()
-            df["LOW_10"] = df["Low"].rolling(10).min()
+            df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+            df = df[~df.index.duplicated(keep="last")].sort_index()
+            df = add_daily_indicators(df)
             daily_ohlc_map[sym] = df
 
             ltp = float(df["Close"].iloc[-1])
@@ -197,7 +314,6 @@ def fetch_universe_daily_data(extra_syms=None):
             ], axis=1).max(axis=1)
             atr = float(tr.ewm(span=14, adjust=False).mean().iloc[-1])
 
-            # 14-day ADX for Linda Raschke Holy Grail
             plus_dm = df["High"].diff()
             minus_dm = df["Low"].shift(1) - df["Low"]
             plus_dm = plus_dm.where((plus_dm > minus_dm) & (plus_dm > 0), 0.0)
@@ -298,14 +414,12 @@ def fetch_universe_daily_data(extra_syms=None):
 
 
 def calc_author_exact_levels(row_dict, strat_name):
-    """Exact Author Book Rules: Entry Trigger (Immediate ACTIVE vs WAITING Buy-Stop), Structural SL, Target."""
     su = str(strat_name or "").upper()
     ltp = float(row_dict.get("P", 0) or 0)
     if ltp <= 0:
         return None
     hi = float(row_dict.get("H", ltp) or ltp)
     lo = float(row_dict.get("L", ltp) or ltp)
-    atr = max(float(row_dict.get("ATR", 0) or 0), ltp * 0.02)
     sma5 = float(row_dict.get("SMA5", ltp) or ltp)
     sma10 = float(row_dict.get("SMA10", ltp) or ltp)
     ema20 = float(row_dict.get("EMA20", 0) or 0)
@@ -320,14 +434,12 @@ def calc_author_exact_levels(row_dict, strat_name):
     is_pp = bool(row_dict.get("Pocket_Pivot", False))
     vol_x = float(row_dict.get("VolX", 1.0) or 1.0)
 
-    # 1. 📉 Larry Connors RSI(2): Immediate EOD Close Entry | 10% Disaster Stop + 10D Time Stop | Exit: Close > 5-SMA
     if "RSI(2)" in su:
         ent = round(ltp, 2)
         sl = round(ent * 0.90, 2)
         tg = round(max(sma5, ent * 1.02), 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": "ACTIVE"}
 
-    # 2. 🧲 Linda Raschke 20-EMA Holy Grail: Buy-Stop above Signal Bar High | SL below 3-day Swing Low | Target: Recent Swing High
     if "HOLY GRAIL" in su:
         ent = round(hi * 1.001, 2)
         raw_sl = min(lo_3, ema20 if ema20 > 0 else lo_3) * 0.998
@@ -336,7 +448,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(max(box_top, ent + 1.8 * risk), 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": "WAIT"}
 
-    # 3. 📈 Mark Minervini VCP / Strict VCP: Pivot High Buy-Stop | Tight SL (max 7.5% Minervini cap) | +20% / 3R Target + Trail
     if "VCP" in su:
         pivot_p = round(max(hi_10, hi) * 1.001, 2)
         if ltp >= box_top and ltp <= box_top * 1.03 and vol_x >= 1.3:
@@ -349,7 +460,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(max(ent + 2.5 * risk, ent * 1.18), 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": init_oc}
 
-    # 4. 📦 Nicolas Darvas Box: Buy-Stop above Box Top | SL below Box Bottom (max 10%) | Trail New Box Lows (+25% milestone)
     if "DARVAS" in su:
         if "BREAKOUT" in su and ltp >= box_top and ltp <= box_top * 1.05:
             ent, init_oc = round(ltp, 2), "ACTIVE"
@@ -361,7 +471,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(ent * 1.25, 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": init_oc}
 
-    # 5. 📈 Stan Weinstein Stage 2: Base Breakout Buy-Stop | SL below 150-SMA / Base Low (max 9%) | Trail Rising 150/50-SMA
     if "STAGE 2" in su or "WEINSTEIN" in su:
         if ltp >= box_top and ltp <= box_top * 1.05 and vol_x >= 1.5:
             ent, init_oc = round(ltp, 2), "ACTIVE"
@@ -373,7 +482,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(ent * 1.25, 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": init_oc}
 
-    # 6. 💥 Dan Zanger (10 Golden Rules): Breakout <= 5% above pivot on Vol | Strict 5% Max SL | +18% Scale-out Target
     if "ZANGER" in su:
         if ltp >= box_top and ltp <= box_top * 1.05:
             ent, init_oc = round(ltp, 2), "ACTIVE"
@@ -384,7 +492,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(ent * 1.18, 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": init_oc}
 
-    # 7. 🏦 Inst Accumulation / Pocket Pivot (Morales & Kacher): Pocket Pivot EOD Buy (within 5% of 10/50-DMA) | 5-6% SL | +20% / 10-DMA Trail
     if "INST" in su:
         near_ma = (sma10 > 0 and ltp <= sma10 * 1.05) or (sma50 > 0 and ltp <= sma50 * 1.05)
         if is_pp and near_ma:
@@ -397,7 +504,6 @@ def calc_author_exact_levels(row_dict, strat_name):
         tg = round(ent * 1.20, 2)
         return {"Side": "BUY", "Entry": ent, "SL": sl, "Target": tg, "Init_Outcome": init_oc}
 
-    # 8. 👑 King SMA Bounce & 🟢 52WH Pullback: Next-Day Signal High Trigger | Support SL (max 6%) | 52W High / 2.5R Target
     ent = round(hi * 1.001, 2)
     sup_ma = sma50 if (sma50 > 0 and sma50 <= ent * 1.01) else (sma150 if sma150 > 0 else lo_3)
     raw_sl = min(lo_3, sup_ma) * 0.997
@@ -433,14 +539,12 @@ def scan_legendary_picks(df_f, del_map, cap_per_strat=8):
             if lv:
                 picks.append({"Strategy": strat_lbl, "Symbol": str(rr["T"]).upper().strip(), **lv})
 
-    # 1. 🏦 Inst Accumulation / Pocket Pivot (Morales & Kacher)
     del_s = df_f["T"].map(lambda s: float(del_map.get(str(s).strip().upper(), 0.0))).astype(float)
     s1 = df_f[has_h & (df_f["P"] > df_f["SMA50"]) & (df_f["P"] > df_f["SMA200"]) & (df_f["Pullback_52W"] <= 22.0) & (df_f["RS_20D"] > 0) & (df_f["UD_Vol_Ratio"] >= 1.30) & ((df_f["Inst_Acc_Days"] >= 2) | df_f["Pocket_Pivot"] | (del_s >= 55.0))].copy()
     if not s1.empty:
         s1["_lsc"] = s1["UD_Vol_Ratio"] * 5 + s1["Inst_Acc_Days"] * 2 + np.where(s1["Pocket_Pivot"], 8, 0) + s1["RS_20D"] * 0.5
         _push(s1, "🏦 Inst Accumulation")
 
-    # 2. 📈 Minervini VCP & 3. 📉 Strict VCP
     s2 = df_f[vcp_base].copy()
     if not s2.empty:
         s2["_lsc"] = (25.0 - s2["Pullback_52W"]) + np.where(s2["VCP_Contract"], 5, 0) + np.where(s2["VCP_Vol_Dry"], 4, 0)
@@ -451,19 +555,16 @@ def scan_legendary_picks(df_f, del_map, cap_per_strat=8):
         s3["_lsc"] = 20.0 - ((s3["Box_Top20"] - s3["Box_Bot20"]) / (s3["Box_Bot20"] + 0.01) * 100)
         _push(s3, "📉 Strict VCP")
 
-    # 4. 🧲 Linda Raschke 20-EMA Holy Grail (ADX >= 25 + 20-EMA touch)
     s4 = df_f[has_h & (df_f["ADX14"] >= 25.0) & (df_f["P"] > df_f["SMA50"]) & (df_f["SMA50"] > df_f["SMA150"]) & (df_f["L"] <= df_f["EMA20"] * 1.015) & (df_f["P"] >= df_f["EMA20"] * 0.992)].copy()
     if not s4.empty:
         s4["_lsc"] = s4["ADX14"] + s4["VolX"] * 3
         _push(s4, "🧲 20-EMA Holy Grail")
 
-    # 5. 📉 Larry Connors RSI(2) (Close > 200-SMA, Close < 5-SMA, RSI(2) <= 10)
     s5 = df_f[has_h & (df_f["P"] > df_f["SMA200"]) & (df_f["P"] < df_f["SMA5"]) & (df_f["RSI2"] <= 10.0)].copy()
     if not s5.empty:
         s5["_lsc"] = 20.0 - s5["RSI2"]
         _push(s5, "📉 RSI(2) Connors")
 
-    # 6. 📦 Darvas Breakout & Modified (Never chase > 5% above Box Top)
     box_w = ((df_f["Box_Top20"] - df_f["Box_Bot20"]) / (df_f["Box_Bot20"] + 0.001)) <= 0.18
     d_tr = has_h & min_c1 & min_c2 & min_c3 & (df_f["P"] >= df_f["High52W"] * 0.85) & box_w
     s6a = df_f[d_tr & (df_f["P"] >= df_f["Box_Top20"] * 0.998) & (df_f["P"] <= df_f["Box_Top20"] * 1.05) & (df_f["VolX"] >= 1.2)].copy()
@@ -475,20 +576,17 @@ def scan_legendary_picks(df_f, del_map, cap_per_strat=8):
         s6b["_lsc"] = s6b["VolX"] * 2 + (25.0 - s6b["Pullback_52W"])
         _push(s6b, "📦 Darvas Modified")
 
-    # 7. 📈 Stan Weinstein Stage 2
     s7 = df_f[has_h & (df_f["P"] > df_f["SMA150"]) & (df_f["SMA50"] > df_f["SMA150"]) & (df_f["SMA150"] > df_f["SMA150_20D"]) & (df_f["P"] <= df_f["SMA150"] * 1.18) & (df_f["P"] >= df_f["High52W"] * 0.78)].copy()
     if not s7.empty:
         s7["_lsc"] = ((s7["SMA150"] - s7["SMA150_20D"]) / (s7["SMA150_20D"] + 0.01)) * 200 + s7["VolX"]
         _push(s7, "📈 Weinstein Stage 2")
 
-    # 8. 💥 Dan Zanger (1.8x+ Vol + within 5% of Box Top)
     c_pos = (df_f["P"] - df_f["L"]) / ((df_f["H"] - df_f["L"]) + 0.001)
     s8 = df_f[has_h & (df_f["VolX"] >= 1.8) & min_c1 & min_c2 & (df_f["P"] >= df_f["High52W"] * 0.82) & (c_pos >= 0.70) & (df_f["P"] >= df_f["Box_Top20"] * 0.99) & (df_f["P"] <= df_f["Box_Top20"] * 1.05)].copy()
     if not s8.empty:
         s8["_lsc"] = s8["VolX"] * 4
         _push(s8, "💥 Dan Zanger")
 
-    # 9. 👑 King SMA Bounce & 10. 🟢 52WH Pullback
     t50 = (df_f["L"] <= df_f["SMA50"] * 1.02) & (df_f["P"] >= df_f["SMA50"] * 0.99)
     t150 = (df_f["L"] <= df_f["SMA150"] * 1.02) & (df_f["P"] >= df_f["SMA150"] * 0.99)
     s9 = df_f[has_h & min_c2 & (t50 | t150) & (df_f["Day_C"] > 0)].copy()
@@ -504,25 +602,34 @@ def scan_legendary_picks(df_f, del_map, cap_per_strat=8):
     return picks
 
 
-def evaluate_author_trade(rec, d_df, eval_ref_dt):
-    """Evaluates WAIT triggers, Author-Exact Exits (5-SMA, Time Stop) & Trailing SL (Darvas/Weinstein/Minervini)."""
+def evaluate_author_trade(rec, d_df, eval_ref_dt, run_mode="EOD"):
+    """
+    Hybrid Evaluator:
+    - LIVE_INTRADAY: Checks WAIT -> ACTIVE triggers + SL/TGT hits live; never closes 5-SMA early or moves Trailing SL mid-day.
+    - PRE_CLOSE (3:12 PM IST): Same as live + flags RSI(2) stocks trading > 5-SMA for 3:15 PM manual exit alert.
+    - EOD (3:47 PM IST): Finalises 5-SMA close exits, Trailing SL moves, and WAIT expiries.
+    Returns (updated_rec, event_code, pre_close_msg)
+    """
     if rec["Outcome"] in ("TGT", "SL", "EXP") or d_df is None or d_df.empty:
-        return rec, None
+        return rec, None, ""
 
     ed_ts = pd.to_datetime(rec["Entry_Date"], errors="coerce")
     if pd.isna(ed_ts) or rec["Entry"] <= 0:
-        return rec, None
+        return rec, None, ""
 
     su = str(rec["Strategy"]).upper()
     ent = float(rec["Entry"])
     cur_sl = float(rec["SL"])
     tg = float(rec["Target"])
+    today_date = now_ist().date()
+    is_eod_run = (run_mode == "EOD")
     d_post = d_df[d_df.index.date > ed_ts.date()]
 
-    # Step A: If WAITING ENTRY, check if Daily High triggered Buy-Stop within allowed window
     max_wait = 5 if any(k in su for k in ("VCP", "DARVAS", "STAGE 2", "WEINSTEIN")) else 3
     active_bars = d_post
+    newly_triggered = False
 
+    # Step A: Check WAIT Buy-Stop trigger
     if rec["Outcome"] == "WAIT":
         trig_pos = None
         for idx_b, (dt_i, bar) in enumerate(d_post.iterrows()):
@@ -530,119 +637,136 @@ def evaluate_author_trade(rec, d_df, eval_ref_dt):
                 break
             if float(bar["High"]) >= ent:
                 trig_pos = idx_b
-                # If gapped above Entry at Open, realistic fill is Open (cap if huge gap)
                 if float(bar["Open"]) > ent:
                     ent = round(float(bar["Open"]), 2)
                     rec["Entry"] = ent
                 break
 
         if trig_pos is None:
-            if len(d_post) >= max_wait:
+            # Count only completed bars for expiry so live partial bar never expires prematurely
+            completed_cnt = sum(1 for dt_i in d_post.index if (is_eod_run or dt_i.date() < today_date))
+            if completed_cnt >= max_wait:
+                exp_dt = d_post.index[min(max_wait - 1, len(d_post) - 1)]
                 rec.update({
                     "Live_LTP": round(float(d_df["Close"].iloc[-1]), 2),
-                    "Exit_Date": d_post.index[max_wait - 1].strftime("%Y-%m-%d"),
+                    "Exit_Date": exp_dt.strftime("%Y-%m-%d"),
                     "Days_Held": 0, "Status": "🚫 NO ENTRY", "Outcome": "EXP", "PnL_Pct": 0.0
                 })
-                return rec, "EXP"
+                return rec, "EXP", ""
             else:
                 cur_p = round(float(d_df["Close"].iloc[-1]), 2)
-                rec.update({"Live_LTP": cur_p, "Days_Held": 0, "Status": f"⏳ WAIT ({len(d_post)}/{max_wait}d)", "PnL_Pct": 0.0})
-                return rec, None
+                rec.update({
+                    "Live_LTP": cur_p, "Days_Held": 0,
+                    "Status": f"⏳ WAIT ({completed_cnt}/{max_wait}d)", "PnL_Pct": 0.0
+                })
+                return rec, None, ""
         else:
             rec["Outcome"] = "ACTIVE"
+            newly_triggered = True
             active_bars = d_post.iloc[trig_pos + 1:]
-            # Check same-day close breakdown on trigger day
             trig_bar = d_post.iloc[trig_pos]
-            if float(trig_bar["Close"]) <= cur_sl:
-                hit_dt = d_post.index[trig_pos].date()
+            trig_dt = d_post.index[trig_pos].date()
+            bar_done = is_eod_run or (trig_dt < today_date)
+            if bar_done and float(trig_bar["Close"]) <= cur_sl:
                 pnl_p = round((cur_sl - ent) / ent * 100.0, 2)
                 rec.update({
-                    "Live_LTP": round(cur_sl, 2), "Exit_Date": hit_dt.strftime("%Y-%m-%d"),
-                    "Days_Held": 1, "Status": f"🛑 SL HIT ({hit_dt.strftime('%d-%b')})",
+                    "Live_LTP": round(cur_sl, 2), "Exit_Date": trig_dt.strftime("%Y-%m-%d"),
+                    "Days_Held": 1, "Status": f"🛑 SL HIT ({trig_dt.strftime('%d-%b')})",
                     "Outcome": "SL", "PnL_Pct": pnl_p
                 })
-                return rec, "SL"
+                return rec, "SL", ""
 
-    # Step B: Evaluate ACTIVE trade bar-by-bar with author-specific exit & trailing rules
+    # Step B: Evaluate ACTIVE bars
     bars_held = 0
+    pre_close_msg = ""
+
     for dt_i, bar in active_bars.iterrows():
         bars_held += 1
+        bar_dt = dt_i.date()
+        is_today_live_bar = (not is_eod_run) and (bar_dt == today_date)
         hi_v, lo_v, cl_v = float(bar["High"]), float(bar["Low"]), float(bar["Close"])
-        hit_dt = dt_i.date()
-        days_h = max(1, (hit_dt - ed_ts.date()).days)
+        days_h = max(1, (bar_dt - ed_ts.date()).days)
 
-        # 1. Stop Loss / Trailing SL check first
+        # 1. Stop Loss / Trailing SL hit (Checked live & EOD)
         if lo_v <= cur_sl:
             pnl_p = round((cur_sl - ent) / ent * 100.0, 2)
             if cur_sl > ent:
                 rec.update({
                     "SL": round(cur_sl, 2), "Live_LTP": round(cur_sl, 2),
-                    "Exit_Date": hit_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
-                    "Status": f"🔒 TRAIL WIN ({hit_dt.strftime('%d-%b')})", "Outcome": "TGT", "PnL_Pct": pnl_p
+                    "Exit_Date": bar_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
+                    "Status": f"🔒 TRAIL WIN ({bar_dt.strftime('%d-%b')})", "Outcome": "TGT", "PnL_Pct": pnl_p
                 })
-                return rec, "TGT"
+                return rec, "TGT", ""
             else:
                 rec.update({
                     "SL": round(cur_sl, 2), "Live_LTP": round(cur_sl, 2),
-                    "Exit_Date": hit_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
-                    "Status": f"🛑 SL HIT ({hit_dt.strftime('%d-%b')})", "Outcome": "SL", "PnL_Pct": pnl_p
+                    "Exit_Date": bar_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
+                    "Status": f"🛑 SL HIT ({bar_dt.strftime('%d-%b')})", "Outcome": "SL", "PnL_Pct": pnl_p
                 })
-                return rec, "SL"
+                return rec, "SL", ""
 
-        # 2. Larry Connors RSI(2) Exact Exit: Daily Close > 5-day SMA (or 10-day time stop)
+        # 2. Larry Connors RSI(2): Close > 5-SMA (Alert at 3:12 PM PRE_CLOSE; Lock at 3:47 PM EOD)
         if "RSI(2)" in su:
             s5 = float(bar.get("SMA_5", 0) or 0)
+            if is_today_live_bar:
+                if run_mode == "PRE_CLOSE" and ((s5 > 0 and cl_v > s5) or bars_held >= 10):
+                    pnl_live = round((cl_v - ent) / ent * 100.0, 2)
+                    why = f"LTP ₹{cl_v:.1f} > 5-SMA ₹{s5:.1f}" if (s5 > 0 and cl_v > s5) else "10D Time Stop"
+                    pre_close_msg = f"{rec['Symbol']} ({why} | {pnl_live:+.1f}%)"
+                continue
+
             if s5 > 0 and cl_v > s5:
                 pnl_p = round((cl_v - ent) / ent * 100.0, 2)
                 oc = "TGT" if cl_v >= ent else "SL"
                 rec.update({
                     "Target": round(s5, 2), "Live_LTP": round(cl_v, 2),
-                    "Exit_Date": hit_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
-                    "Status": f"🎯 5-SMA EXIT ({hit_dt.strftime('%d-%b')})", "Outcome": oc, "PnL_Pct": pnl_p
+                    "Exit_Date": bar_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
+                    "Status": f"🎯 5-SMA EXIT ({bar_dt.strftime('%d-%b')})", "Outcome": oc, "PnL_Pct": pnl_p
                 })
-                return rec, oc
+                return rec, oc, ""
             if bars_held >= 10:
                 pnl_p = round((cl_v - ent) / ent * 100.0, 2)
                 oc = "TGT" if cl_v >= ent else "SL"
                 rec.update({
-                    "Live_LTP": round(cl_v, 2), "Exit_Date": hit_dt.strftime("%Y-%m-%d"),
-                    "Days_Held": days_h, "Status": f"⏱️ 10D EXIT ({hit_dt.strftime('%d-%b')})",
+                    "Live_LTP": round(cl_v, 2), "Exit_Date": bar_dt.strftime("%Y-%m-%d"),
+                    "Days_Held": days_h, "Status": f"⏱️ 10D EXIT ({bar_dt.strftime('%d-%b')})",
                     "Outcome": oc, "PnL_Pct": pnl_p
                 })
-                return rec, oc
+                return rec, oc, ""
             continue
 
-        # 3. Target Hit check
+        # 3. Fixed Target hit (Checked live & EOD)
         if hi_v >= tg:
             pnl_p = round((tg - ent) / ent * 100.0, 2)
             rec.update({
                 "SL": round(cur_sl, 2), "Live_LTP": round(tg, 2),
-                "Exit_Date": hit_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
-                "Status": f"🎯 TGT HIT ({hit_dt.strftime('%d-%b')})", "Outcome": "TGT", "PnL_Pct": pnl_p
+                "Exit_Date": bar_dt.strftime("%Y-%m-%d"), "Days_Held": days_h,
+                "Status": f"🎯 TGT HIT ({bar_dt.strftime('%d-%b')})", "Outcome": "TGT", "PnL_Pct": pnl_p
             })
-            return rec, "TGT"
+            return rec, "TGT", ""
 
-        # 4. Author-Exact Trailing Stop Updates (Only moves UP)
-        l10_v = float(bar.get("LOW_10", 0) or 0)
-        e10_v = float(bar.get("EMA_10", 0) or 0)
-        s20_v = float(bar.get("SMA_20", 0) or 0)
-        s50_v = float(bar.get("SMA_50", 0) or 0)
-        s150_v = float(bar.get("SMA_150", 0) or 0)
+        # 4. Trailing SL Updates (Only on completed daily closes)
+        if not is_today_live_bar:
+            l10_v = float(bar.get("LOW_10", 0) or 0)
+            e10_v = float(bar.get("EMA_10", 0) or 0)
+            s20_v = float(bar.get("SMA_20", 0) or 0)
+            s50_v = float(bar.get("SMA_50", 0) or 0)
+            s150_v = float(bar.get("SMA_150", 0) or 0)
 
-        if "DARVAS" in su and cl_v >= ent * 1.06 and l10_v > 0:
-            cur_sl = max(cur_sl, round(l10_v * 0.998, 2))
-        elif ("STAGE 2" in su or "WEINSTEIN" in su):
-            if s150_v > 0:
-                cur_sl = max(cur_sl, round(s150_v * 0.995, 2))
-            if cl_v >= ent * 1.15 and s50_v > 0:
-                cur_sl = max(cur_sl, round(s50_v * 0.995, 2))
-        elif any(k in su for k in ("VCP", "ZANGER", "INST")):
-            if cl_v >= ent * 1.10:
-                cur_sl = max(cur_sl, round(ent, 2))
-            if cl_v >= ent * 1.15:
-                trail_ma = e10_v if ("ZANGER" in su and e10_v > 0) else (s20_v if s20_v > 0 else s50_v)
-                if trail_ma > 0:
-                    cur_sl = max(cur_sl, round(trail_ma * 0.995, 2))
+            if "DARVAS" in su and cl_v >= ent * 1.06 and l10_v > 0:
+                cur_sl = max(cur_sl, round(l10_v * 0.998, 2))
+            elif ("STAGE 2" in su or "WEINSTEIN" in su):
+                if s150_v > 0:
+                    cur_sl = max(cur_sl, round(s150_v * 0.995, 2))
+                if cl_v >= ent * 1.15 and s50_v > 0:
+                    cur_sl = max(cur_sl, round(s50_v * 0.995, 2))
+            elif any(k in su for k in ("VCP", "ZANGER", "INST")):
+                if cl_v >= ent * 1.10:
+                    cur_sl = max(cur_sl, round(ent, 2))
+                if cl_v >= ent * 1.15:
+                    trail_ma = e10_v if ("ZANGER" in su and e10_v > 0) else (s20_v if s20_v > 0 else s50_v)
+                    if trail_ma > 0:
+                        cur_sl = max(cur_sl, round(trail_ma * 0.995, 2))
 
     # Still ACTIVE
     cur_p = float(d_df["Close"].iloc[-1])
@@ -650,13 +774,12 @@ def evaluate_author_trade(rec, d_df, eval_ref_dt):
     pnl_p = round((cur_p - ent) / ent * 100.0, 2)
     if "RSI(2)" in su and pd.notna(d_df["SMA_5"].iloc[-1]):
         rec["Target"] = round(float(d_df["SMA_5"].iloc[-1]), 2)
-    is_trailed = cur_sl >= ent
-    st_lbl = f"🔒 TRAIL ({days_h}d)" if is_trailed else f"🟢 ACTIVE ({days_h}d)"
+    st_lbl = f"🔒 TRAIL ({days_h}d)" if (cur_sl >= ent) else f"🟢 ACTIVE ({days_h}d)"
     rec.update({
         "SL": round(cur_sl, 2), "Live_LTP": round(cur_p, 2),
         "Days_Held": days_h, "Status": st_lbl, "PnL_Pct": pnl_p
     })
-    return rec, None
+    return rec, ("TRIG" if newly_triggered else None), pre_close_msg
 
 
 def send_telegram_summary(text_msg):
@@ -675,9 +798,11 @@ def send_telegram_summary(text_msg):
 
 
 def main():
+    run_mode = get_run_mode()
     today_dt = now_ist().date()
     today_str = today_dt.strftime("%Y-%m-%d")
-    is_manual = (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch") or (os.environ.get("FORCE_SCAN") == "1")
+    now_tm_lbl = now_ist().strftime("%I:%M %p IST")
+    is_manual = (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
 
     ws = connect_sheet()
     vals = ws.get_all_values()
@@ -715,32 +840,42 @@ def main():
                 open_pairs.add((st_n, sy_n))
                 open_syms.add(sy_n)
 
-    df_univ, daily_map, latest_mkt_date = fetch_universe_daily_data(extra_syms=open_syms)
-    if df_univ.empty:
-        print("No market data fetched. Exiting.")
-        return
+    # Fetch data based on Hybrid Mode
+    if run_mode in ("LIVE_INTRADAY", "PRE_CLOSE"):
+        if not open_syms:
+            print(f"[{run_mode} @ {now_tm_lbl}] No open WAIT/ACTIVE trades to check.")
+            return
+        df_univ = pd.DataFrame()
+        daily_map, latest_mkt_date = fetch_open_only_daily_data(open_syms)
+    else:
+        df_univ, daily_map, latest_mkt_date = fetch_universe_daily_data(extra_syms=open_syms)
+        if df_univ.empty:
+            print("No market data fetched. Exiting.")
+            return
 
     entry_date_to_use = latest_mkt_date or today_str
     is_trading_day = (latest_mkt_date == today_str)
     eval_ref_dt = pd.to_datetime(entry_date_to_use).date()
 
-    # 1. Evaluate all existing WAIT & ACTIVE trades
-    tgt_hits, sl_hits = [], []
+    # 1. Evaluate existing WAIT & ACTIVE trades
+    trig_hits, tgt_hits, sl_hits, pre_close_exits = [], [], [], []
     for i, rec in enumerate(records):
         if rec["Outcome"] in ("ACTIVE", "WAIT"):
-            upd_rec, closed_evt = evaluate_author_trade(rec, daily_map.get(rec["Symbol"]), eval_ref_dt)
+            upd_rec, evt, pc_msg = evaluate_author_trade(rec, daily_map.get(rec["Symbol"]), eval_ref_dt, run_mode=run_mode)
             records[i] = upd_rec
-            if closed_evt == "TGT":
+            if evt == "TRIG":
+                trig_hits.append(f"{upd_rec['Symbol']} @₹{upd_rec['Entry']} ({upd_rec['Strategy']})")
+            elif evt == "TGT":
                 tgt_hits.append(f"{upd_rec['Symbol']} ({upd_rec['Strategy']}, {upd_rec['PnL_Pct']:+.1f}%)")
-            elif closed_evt == "SL":
+            elif evt == "SL":
                 sl_hits.append(f"{upd_rec['Symbol']} ({upd_rec['Strategy']}, {upd_rec['PnL_Pct']:+.1f}%)")
+            if pc_msg:
+                pre_close_exits.append(pc_msg)
 
-    # Rebuild open_pairs after exits/expiries
-    open_pairs = {(r["Strategy"], r["Symbol"]) for r in records if r["Outcome"] in ("ACTIVE", "WAIT")}
-
-    # 2. Scan & Lock New Author-Exact BUY Setups
+    # 2. Scan & Lock New Author-Exact Setups ONLY in EOD mode
     new_active, new_wait = [], []
-    if is_trading_day or is_manual:
+    if run_mode == "EOD" and (is_trading_day or is_manual):
+        open_pairs = {(r["Strategy"], r["Symbol"]) for r in records if r["Outcome"] in ("ACTIVE", "WAIT")}
         del_map = fetch_nse_delivery_pct()
         picks = scan_legendary_picks(df_univ, del_map, cap_per_strat=8)
         existing_on_date = {(r["Entry_Date"], r["Strategy"], r["Symbol"]) for r in records}
@@ -758,10 +893,8 @@ def main():
             })
             open_pairs.add(pair)
             (new_wait if is_w else new_active).append(pk)
-    else:
-        print(f"Holiday / Weekend detected (today={today_str}, latest_mkt={latest_mkt_date}). Skipped new entries.")
 
-    # 3. Save to Google Sheets
+    # 3. Save updated rows back to Google Sheet
     out_rows = [LEG_COLS] + [[r.get(c, "") for c in LEG_COLS] for r in records]
     ws.clear()
     try:
@@ -769,21 +902,38 @@ def main():
     except TypeError:
         ws.update("A1", out_rows, value_input_option="RAW")
 
-    print(f"Done [{entry_date_to_use}]: NewActive={len(new_active)}, NewWait={len(new_wait)}, TGT={len(tgt_hits)}, SL={len(sl_hits)}, Total={len(records)}")
+    print(f"[{run_mode} @ {now_tm_lbl}] Trig={len(trig_hits)}, TGT={len(tgt_hits)}, SL={len(sl_hits)}, PreClose5SMA={len(pre_close_exits)}, NewA={len(new_active)}, NewW={len(new_wait)}")
 
-    if new_active or new_wait or tgt_hits or sl_hits:
-        lines = [f"🏆 <b>LEGENDARY SWING EOD ({entry_date_to_use})</b>"]
-        if tgt_hits:
-            lines.append("🎯 <b>Targets / Trail Wins:</b> " + ", ".join(tgt_hits[:8]))
-        if sl_hits:
-            lines.append("🛑 <b>SL Hits:</b> " + ", ".join(sl_hits[:8]))
-        if new_active:
-            u_a = list(dict.fromkeys([f"{p['Symbol']} @₹{p['Entry']}" for p in new_active]))
-            lines.append(f"🟢 <b>EOD Entries ({len(new_active)}):</b> " + ", ".join(u_a[:10]))
-        if new_wait:
-            u_w = list(dict.fromkeys([f"{p['Symbol']} >₹{p['Entry']}" for p in new_wait]))
-            lines.append(f"⏳ <b>Buy-Stop Triggers ({len(new_wait)}):</b> " + ", ".join(u_w[:10]))
-        send_telegram_summary("\n".join(lines))
+    # 4. Telegram Notifications
+    if run_mode in ("LIVE_INTRADAY", "PRE_CLOSE"):
+        if trig_hits or tgt_hits or sl_hits or pre_close_exits:
+            hdr_lbl = f"🔔 <b>PRE-CLOSE EXIT CHECK ({now_tm_lbl})</b>" if run_mode == "PRE_CLOSE" else f"⚡ <b>LEGENDARY LIVE UPDATE ({now_tm_lbl})</b>"
+            lines = [hdr_lbl]
+            if pre_close_exits:
+                lines.append("🚨 <b>SELL BEFORE 3:30 PM (5-SMA Exit):</b>\n• " + "\n• ".join(pre_close_exits[:10]))
+            if trig_hits:
+                lines.append("🟢 <b>Buy-Stop Triggered (ACTIVE):</b> " + ", ".join(trig_hits[:8]))
+            if tgt_hits:
+                lines.append("🎯 <b>Targets / Trail Wins:</b> " + ", ".join(tgt_hits[:8]))
+            if sl_hits:
+                lines.append("🛑 <b>SL Hits:</b> " + ", ".join(sl_hits[:8]))
+            send_telegram_summary("\n".join(lines))
+    else:
+        if trig_hits or new_active or new_wait or tgt_hits or sl_hits:
+            lines = [f"🏆 <b>LEGENDARY SWING EOD ({entry_date_to_use})</b>"]
+            if trig_hits:
+                lines.append("🟢 <b>Triggered Today:</b> " + ", ".join(trig_hits[:8]))
+            if tgt_hits:
+                lines.append("🎯 <b>Targets / 5-SMA / Trail Wins:</b> " + ", ".join(tgt_hits[:8]))
+            if sl_hits:
+                lines.append("🛑 <b>SL Hits:</b> " + ", ".join(sl_hits[:8]))
+            if new_active:
+                u_a = list(dict.fromkeys([f"{p['Symbol']} @₹{p['Entry']}" for p in new_active]))
+                lines.append(f"🆕 <b>EOD Entries ({len(new_active)}):</b> " + ", ".join(u_a[:10]))
+            if new_wait:
+                u_w = list(dict.fromkeys([f"{p['Symbol']} >₹{p['Entry']}" for p in new_wait]))
+                lines.append(f"⏳ <b>Buy-Stop Triggers ({len(new_wait)}):</b> " + ", ".join(u_w[:10]))
+            send_telegram_summary("\n".join(lines))
 
 
 if __name__ == "__main__":
