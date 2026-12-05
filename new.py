@@ -8298,6 +8298,29 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
     is_morning_session = (now_t <= dt_time(11, 30))
     is_lunch_chop = (dt_time(11, 30) <= now_t <= dt_time(13, 15))
     strong_trend_day = (_buy_ratio >= 0.65) or (_buy_ratio <= 0.35)
+    # Pre-load News, Domino & NSE Delivery % (Loop bayata okkasari matrame run avtundi)
+    _del_res_5m = fetch_nse_delivery_pct()
+    _del_map_5m = _del_res_5m[0] if isinstance(_del_res_5m, tuple) else _del_res_5m
+
+    _news_side_map = {}
+    try:
+        _df_nw_5m, _ = run_news_vol_price_strategy(df_u, processed_charts, min_volx=1.2, min_move_pct=0.75)
+        if _df_nw_5m is not None and not _df_nw_5m.empty:
+            for _, _nr in _df_nw_5m.iterrows():
+                _ns_ic = str(_nr.get('Strategy_Icon', ''))
+                _news_side_map[str(_nr['T']).strip()] = "SELL" if any(k in _ns_ic for k in ("SELL", "🔴", "🩸")) else "BUY"
+    except Exception:
+        pass
+
+    _dom_side_map = {}
+    try:
+        _df_dm_5m, _ = run_domino_crisis_engine(df_u, processed_charts)
+        if _df_dm_5m is not None and not _df_dm_5m.empty:
+            for _, _dr in _df_dm_5m.iterrows():
+                _ds_ic = str(_dr.get('Strategy_Icon', ''))
+                _dom_side_map[str(_dr['T']).strip()] = "SELL" if any(k in _ds_ic for k in ("SELL", "🔴", "🩸")) else "BUY"
+    except Exception:
+        pass
 
     all_ranked = []
     for _, row in df_u.iterrows():
@@ -8447,6 +8470,40 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 bonus_prob += 5
                 has_pullback = True
 
+        # 10. 🏦 Inst-Backed One-Side Trend
+        _ud_v = float(row.get('UD_Vol_Ratio', 1.0) or 1.0)
+        _acc_v = int(row.get('Inst_Acc_Days', 0) or 0)
+        _pp_v = bool(row.get('Pocket_Pivot', False))
+        _rs20_v = float(row.get('RS_20D', 0.0) or 0.0)
+        _sma50_v = float(row.get('SMA50', 0.0) or 0.0)
+        _del_v = float(_del_map_5m.get(sym, 0.0) or 0.0)
+        if is_b and _ud_v >= 1.30 and _rs20_v > 0 and (_sma50_v <= 0 or ltp > _sma50_v) and (_acc_v >= 2 or _pp_v or _del_v >= 50.0) and bull_p >= 60.0:
+            matched_strats.append("🏦Inst-Trend")
+            bonus_prob += 7
+            has_breakout = True
+        elif is_s and _ud_v <= 0.78 and _rs20_v < -1.0 and (_sma50_v <= 0 or ltp < _sma50_v) and (_del_v == 0.0 or _del_v >= 40.0) and bear_p >= 60.0:
+            matched_strats.append("🏦Inst-Dump")
+            bonus_prob += 7
+            has_breakout = True
+
+        # 11. 🤖 All Moves (AI 70%+)
+        _open_drv = (abs(op - lo) < ltp * 0.003) if is_b else (abs(op - hi) < ltp * 0.003)
+        _ai_move_prob = 25 + (20 if vol_x >= 1.2 else 0) + (30 if (bull_p if is_b else bear_p) >= 75 else 0) + (25 if _open_drv else 0)
+        if _ai_move_prob >= 70:
+            matched_strats.append("🤖All-Moves")
+            bonus_prob += 5
+
+        # 12. 📰 News + Vol + Price Breakout
+        if _news_side_map.get(sym) == side:
+            matched_strats.append("📰News-BO")
+            bonus_prob += 7
+            has_breakout = True
+
+        # 13. 🌍 Domino Effect & Crisis Matrix
+        if _dom_side_map.get(sym) == side:
+            matched_strats.append("🌍Domino")
+            bonus_prob += 7
+            has_breakout = True
         if now_t < dt_time(9, 30):
             if len(matched_strats) < 3 or not (any("Sniper" in s for s in matched_strats) and any("VWAP-Cross" in s for s in matched_strats)):
                 continue
