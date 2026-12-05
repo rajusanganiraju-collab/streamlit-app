@@ -9866,7 +9866,7 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
     return evaluated, latest_sess_date
 
 def _delete_ai_strat_from_sheet(target_date, target_strat=None, target_sym=None):
-    """AI_Strategy_Tracker Google Sheet nundi oka full date leda oka single stock row ni delete chestundi."""
+    """AI_Strategy_Tracker Google Sheet nundi direct ga live rows delete chestundi (cache bypass)."""
     cols = [
         "Date", "Signal_Time", "Strategy", "Symbol", "Side",
         "Entry", "SL", "Target", "Exit_Price", "Status", "Outcome", "PnL_Pct"
@@ -9880,25 +9880,53 @@ def _delete_ai_strat_from_sheet(target_date, target_strat=None, target_sym=None)
 
     try:
         ws = init_ai_strat_sheet()
-        if ws is not None:
-            df_h = load_ai_strat_history()
-            if not df_h.empty:
-                d_match = df_h["Date"].astype(str).str.strip().str[:10] == t_date
-                if t_sym and t_strat:
-                    keep_mask = ~(
-                        d_match
-                        & (df_h["Strategy"].astype(str).str.strip() == t_strat)
-                        & (df_h["Symbol"].astype(str).str.upper().str.strip() == t_sym)
-                    )
-                else:
-                    keep_mask = ~d_match
-                df_rem = df_h[keep_mask].fillna("")
-                ws.clear()
-                ws.update([cols] + df_rem[cols].values.tolist() if not df_rem.empty else [cols])
+        if ws is None:
+            st.error("⚠️ AI_Strategy_Tracker sheet connect avvaledu!")
+            return
+
+        vals = ws.get_all_values()
+        if not vals or len(vals) <= 1:
             load_ai_strat_history.clear()
-            _SS["ai_strat_sheet_sig"] = None
-    except Exception:
-        pass
+            return
+
+        hdr = vals[0]
+        keep_rows = [cols]
+        for r in vals[1:]:
+            if not r or not any(str(x).strip() for x in r):
+                continue
+            rd = {hdr[i]: (r[i] if i < len(r) else "") for i in range(len(hdr))}
+            raw_d = str(rd.get("Date", "")).strip()
+            dt_norm = raw_d[:10]
+            try:
+                dt_parsed = pd.to_datetime(raw_d, errors="coerce")
+                if pd.notna(dt_parsed):
+                    dt_norm = dt_parsed.strftime("%Y-%m-%d")
+            except Exception:
+                pass
+
+            is_d_match = (dt_norm == t_date) or (raw_d[:10] == t_date)
+            if t_sym and t_strat:
+                should_del = (
+                    is_d_match
+                    and (str(rd.get("Strategy", "")).strip() == t_strat)
+                    and (str(rd.get("Symbol", "")).upper().strip() == t_sym)
+                )
+            else:
+                should_del = is_d_match
+
+            if not should_del:
+                keep_rows.append([rd.get(c, "") for c in cols])
+
+        ws.clear()
+        try:
+            ws.update(range_name="A1", values=keep_rows, value_input_option="RAW")
+        except TypeError:
+            ws.update("A1", keep_rows, value_input_option="RAW")
+
+        load_ai_strat_history.clear()
+        _SS["ai_strat_sheet_sig"] = None
+    except Exception as e:
+        st.error(f"⚠️ Delete failed: {e}")
 def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, sniper_cached_res):
     """5m Alert Terminal style lo AI Predictions Strategies anni SL/TGT/Profitability Tables & Charts."""
     # 1-click single row delete handler
