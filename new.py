@@ -9123,7 +9123,7 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
         else:
             fc0, fc1, fc2 = st.columns([1.0, 1.0, 1.0], gap="small")
             with fc0:
-                chart_date = st.selectbox("📅 Chart Date", _ch_dates, index=0, key="al5m_ch_dt")
+                chart_date = st.selectbox("📅 Chart Date", _ch_dates, index=0, key="al5m_ch_dt_v2")
 
         with fc1:
             ch_out = st.selectbox("Outcome", ["All Outcomes", "🎯 TGT Hit Only", "🛑 SL Hit Only", "🔒 EOD / Active"], key="al5m_ch_out")
@@ -10462,9 +10462,10 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             chart_date = sel_date
             fc1, fc2, fc3, fc4 = st.columns([1.4, 0.9, 0.8, 0.7], gap="small")
         else:
-            fc0, fc1, fc2, fc3, fc4 = st.columns([0.85, 1.3, 0.85, 0.75, 0.65], gap="small")
+            _ai_dt_opts = [f"📅 All Dates ({len(_ch_dates)} Days)"] + _ch_dates
+            fc0, fc1, fc2, fc3, fc4 = st.columns([1.05, 1.20, 0.80, 0.70, 0.65], gap="small")
             with fc0:
-                chart_date = st.selectbox("📅 Chart Date", _ch_dates, index=0, key="ai_an_ch_dt")
+                chart_date = st.selectbox("📅 Chart Date", _ai_dt_opts, index=0, key="ai_an_ch_dt_v2")
 
         _strat_opts_ch = [r["Strategy"] for r in strat_rows] + ["All Strategies (Unique Stocks)"]
         with fc1:
@@ -10474,118 +10475,123 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         with fc3:
             ch_side = st.selectbox("Side", ["All Sides", "🟢 BUY", "🔴 SELL"], key="ai_an_ch_side")
         with fc4:
-            ch_limit = st.selectbox("Limit", [16, 24, 36, 48], index=1, format_func=lambda n: f"Top {n}", key="ai_an_ch_lim")
+            ch_limit = st.selectbox("Limit", [16, 24, 36, 48, 80], index=1, format_func=lambda n: f"Top {n}", key="ai_an_ch_lim")
 
-        day_recs = [x for x in norm_recs if x["Date"] == chart_date]
-        if ch_strat != "All Strategies (Unique Stocks)":
-            day_recs = [x for x in day_recs if x["Strategy"] == ch_strat]
-        if ch_out == "🎯 TGT Hit Only":
-            day_recs = [x for x in day_recs if x["Outcome"] == "TGT" or "TGT HIT" in x["Status"]]
-        elif ch_out == "🛑 SL Hit Only":
-            day_recs = [x for x in day_recs if x["Outcome"] == "SL" or "SL HIT" in x["Status"]]
-        elif ch_out == "🔒 EOD / Live":
-            day_recs = [x for x in day_recs if x["Outcome"] in ("EOD", "LIVE")]
-        if ch_side == "🟢 BUY":
-            day_recs = [x for x in day_recs if x["Side"] == "BUY"]
-        elif ch_side == "🔴 SELL":
-            day_recs = [x for x in day_recs if x["Side"] == "SELL"]
-
-        if not day_recs:
-            st.info(f"📅 {chart_date} roju ee filter ki matching stocks levu.")
-            return
-
-        # "All Strategies" lo okke stock repeat avvakunda earliest signal keep cheyadam (no duplicate chart error)
-        if ch_strat == "All Strategies (Unique Stocks)":
-            def _tm_sort(rec):
-                try:
-                    tp = pd.to_datetime(str(rec.get("Signal_Time", "10:00 AM")).strip(), format="%I:%M %p")
-                    return (tp.hour * 60 + tp.minute, -float(rec.get("_net", 0.0)))
-                except Exception:
-                    return (999, -float(rec.get("_net", 0.0)))
-            day_recs.sort(key=_tm_sort)
-            _uniq_map, _strat_cnt_map = {}, {}
-            for rec in day_recs:
-                sy = rec["Symbol"]
-                _strat_cnt_map[sy] = _strat_cnt_map.get(sy, 0) + 1
-                if sy not in _uniq_map:
-                    _uniq_map[sy] = rec
-            day_recs = list(_uniq_map.values())
-        else:
-            _strat_cnt_map = {}
-            day_recs.sort(key=lambda r: float(r.get("_net", 0.0)), reverse=True)
-
-        day_recs = day_recs[:ch_limit]
-        req_fts = [f"{r['Symbol']}.NS" for r in day_recs]
-
-        # Selected exact date 5m candles prepare cheyadam (RAM lo unte direct, lekapote yfinance historical 5m)
-        ai_ch_dict = {}
-        missing_dt_fts = []
-        for ft in req_fts:
-            df_ex = processed_charts.get(ft)
-            if df_ex is not None and not df_ex.empty and isinstance(df_ex.index, pd.DatetimeIndex):
-                if (df_ex.index.strftime("%Y-%m-%d") == chart_date).any():
-                    ai_ch_dict[ft] = df_ex
-                    continue
-            missing_dt_fts.append(ft)
-
-        if missing_dt_fts:
-            fetched_hist = fetch_5m_for_specific_date(tuple(missing_dt_fts), chart_date)
-            ai_ch_dict.update(fetched_hist)
-
+        _dates_to_show = _ch_dates if str(chart_date).startswith("📅 All Dates") else [str(chart_date).strip()[:10]]
         lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
-        buy_chart_rows, sell_chart_rows = [], []
+        total_rendered = 0
 
-        for r in day_recs:
-            sym = r["Symbol"]
-            ft = f"{sym}.NS"
-            df_d = ai_ch_dict.get(ft)
-            if df_d is None or df_d.empty:
+        for _cur_dt in _dates_to_show:
+            rem_slots = ch_limit - total_rendered
+            if rem_slots <= 0:
+                break
+
+            day_recs = [x for x in norm_recs if x["Date"] == _cur_dt]
+            if ch_strat != "All Strategies (Unique Stocks)":
+                day_recs = [x for x in day_recs if x["Strategy"] == ch_strat]
+            if ch_out == "🎯 TGT Hit Only":
+                day_recs = [x for x in day_recs if x["Outcome"] == "TGT" or "TGT HIT" in x["Status"]]
+            elif ch_out == "🛑 SL Hit Only":
+                day_recs = [x for x in day_recs if x["Outcome"] == "SL" or "SL HIT" in x["Status"]]
+            elif ch_out == "🔒 EOD / Live":
+                day_recs = [x for x in day_recs if x["Outcome"] in ("EOD", "LIVE")]
+            if ch_side == "🟢 BUY":
+                day_recs = [x for x in day_recs if x["Side"] == "BUY"]
+            elif ch_side == "🔴 SELL":
+                day_recs = [x for x in day_recs if x["Side"] == "SELL"]
+
+            if not day_recs:
                 continue
-            day_bars = df_d[df_d.index.strftime("%Y-%m-%d") == chart_date]
-            if day_bars.empty:
-                continue
 
-            base_r = dict(lu_all.get(sym, {}))
-            day_op = float(day_bars["Open"].iloc[0])
-            day_cl = float(day_bars["Close"].iloc[-1])
-            day_hi = float(day_bars["High"].max())
-            day_lo = float(day_bars["Low"].min())
-            day_chg_exact = ((day_cl - day_op) / day_op * 100.0) if day_op > 0 else float(r.get("PnL_Pct", 0.0))
-
-            short_st = str(r["Strategy"]).split(" ", 1)[-1][:12]
-            cnt_tag = f" ({_strat_cnt_map[sym]}S)" if _strat_cnt_map.get(sym, 1) > 1 else ""
-
-            base_r["T"] = sym
-            base_r["Fetch_T"] = ft
-            base_r["P"] = day_cl
-            base_r["O"] = day_op
-            base_r["H"] = day_hi
-            base_r["L"] = day_lo
-            base_r["Day_C"] = round(day_chg_exact, 2)
-            base_r["Strategy_Icon"] = f"{r['Signal_Time']} {short_st}{cnt_tag}"
-            base_r["Alert_Date"] = chart_date
-            base_r["Alert_Time"] = str(r.get("Signal_Time", "")).strip()
-            base_r["Alert_Side"] = r["Side"]
-            base_r["Alert_Entry"] = float(r.get("Entry", 0) or 0)
-            base_r["Alert_SL"] = float(r.get("SL", 0) or 0)
-            base_r["Alert_TGT"] = float(r.get("Target", 0) or 0)
-            base_r["Alert_Status"] = str(r.get("Status", "")).strip()
-
-            if r["Side"] == "BUY":
-                buy_chart_rows.append(base_r)
+            if ch_strat == "All Strategies (Unique Stocks)":
+                def _tm_sort(rec):
+                    try:
+                        tp = pd.to_datetime(str(rec.get("Signal_Time", "10:00 AM")).strip(), format="%I:%M %p")
+                        return (tp.hour * 60 + tp.minute, -float(rec.get("_net", 0.0)))
+                    except Exception:
+                        return (999, -float(rec.get("_net", 0.0)))
+                day_recs.sort(key=_tm_sort)
+                _uniq_map, _strat_cnt_map = {}, {}
+                for rec in day_recs:
+                    sy = rec["Symbol"]
+                    _strat_cnt_map[sy] = _strat_cnt_map.get(sy, 0) + 1
+                    if sy not in _uniq_map:
+                        _uniq_map[sy] = rec
+                day_recs = list(_uniq_map.values())
             else:
-                sell_chart_rows.append(base_r)
+                _strat_cnt_map = {}
+                day_recs.sort(key=lambda r: float(r.get("_net", 0.0)), reverse=True)
 
-        if not buy_chart_rows and not sell_chart_rows:
-            st.warning(f"⚠️ {chart_date} roju 5m candle data dorkaledu (yfinance 5m history generally last ~55–60 rojulu matrame untundi).")
-            return
+            day_recs = day_recs[:rem_slots]
+            req_fts = [f"{r['Symbol']}.NS" for r in day_recs]
 
-        if buy_chart_rows:
-            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:6px 0 4px 0; color:#3fb950;'>🟢 BUY Locked Charts — {chart_date} ({ch_strat})</div>", unsafe_allow_html=True)
-            render_chart_grid(pd.DataFrame(buy_chart_rows), True, f"ai_an_chart_b_{chart_date}", "Intraday (5m)", ai_ch_dict, show_crosshair, show_vol)
-        if sell_chart_rows:
-            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:12px 0 4px 0; color:#f85149;'>🔴 SELL Locked Charts — {chart_date} ({ch_strat})</div>", unsafe_allow_html=True)
-            render_chart_grid(pd.DataFrame(sell_chart_rows), True, f"ai_an_chart_s_{chart_date}", "Intraday (5m)", ai_ch_dict, show_crosshair, show_vol)
+            ai_ch_dict = {}
+            missing_dt_fts = []
+            for ft in req_fts:
+                df_ex = processed_charts.get(ft)
+                if df_ex is not None and not df_ex.empty and isinstance(df_ex.index, pd.DatetimeIndex):
+                    if (df_ex.index.strftime("%Y-%m-%d") == _cur_dt).any():
+                        ai_ch_dict[ft] = df_ex
+                        continue
+                missing_dt_fts.append(ft)
+
+            if missing_dt_fts:
+                fetched_hist = fetch_5m_for_specific_date(tuple(missing_dt_fts), _cur_dt)
+                ai_ch_dict.update(fetched_hist)
+
+            buy_chart_rows, sell_chart_rows = [], []
+            for r in day_recs:
+                sym = r["Symbol"]
+                ft = f"{sym}.NS"
+                df_d = ai_ch_dict.get(ft)
+                if df_d is None or df_d.empty:
+                    continue
+                day_bars = df_d[df_d.index.strftime("%Y-%m-%d") == _cur_dt]
+                if day_bars.empty:
+                    continue
+
+                base_r = dict(lu_all.get(sym, {}))
+                day_op = float(day_bars["Open"].iloc[0])
+                day_cl = float(day_bars["Close"].iloc[-1])
+                day_hi = float(day_bars["High"].max())
+                day_lo = float(day_bars["Low"].min())
+                day_chg_exact = ((day_cl - day_op) / day_op * 100.0) if day_op > 0 else float(r.get("PnL_Pct", 0.0))
+
+                short_st = str(r["Strategy"]).split(" ", 1)[-1][:12]
+                cnt_tag = f" ({_strat_cnt_map[sym]}S)" if _strat_cnt_map.get(sym, 1) > 1 else ""
+
+                base_r["T"] = sym
+                base_r["Fetch_T"] = ft
+                base_r["P"] = day_cl
+                base_r["O"] = day_op
+                base_r["H"] = day_hi
+                base_r["L"] = day_lo
+                base_r["Day_C"] = round(day_chg_exact, 2)
+                base_r["Strategy_Icon"] = f"{r['Signal_Time']} {short_st}{cnt_tag}"
+                base_r["Alert_Date"] = _cur_dt
+                base_r["Alert_Time"] = str(r.get("Signal_Time", "")).strip()
+                base_r["Alert_Side"] = r["Side"]
+                base_r["Alert_Entry"] = float(r.get("Entry", 0) or 0)
+                base_r["Alert_SL"] = float(r.get("SL", 0) or 0)
+                base_r["Alert_TGT"] = float(r.get("Target", 0) or 0)
+                base_r["Alert_Status"] = str(r.get("Status", "")).strip()
+
+                if r["Side"] == "BUY":
+                    buy_chart_rows.append(base_r)
+                else:
+                    sell_chart_rows.append(base_r)
+
+            if buy_chart_rows:
+                total_rendered += len(buy_chart_rows)
+                st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:8px 0 4px 0; color:#3fb950;'>🟢 BUY Locked Charts — {_cur_dt} ({ch_strat})</div>", unsafe_allow_html=True)
+                render_chart_grid(pd.DataFrame(buy_chart_rows), True, f"ai_an_chart_b_{_cur_dt}", "Intraday (5m)", ai_ch_dict, show_crosshair, show_vol)
+            if sell_chart_rows:
+                total_rendered += len(sell_chart_rows)
+                st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:10px 0 4px 0; color:#f85149;'>🔴 SELL Locked Charts — {_cur_dt} ({ch_strat})</div>", unsafe_allow_html=True)
+                render_chart_grid(pd.DataFrame(sell_chart_rows), True, f"ai_an_chart_s_{_cur_dt}", "Intraday (5m)", ai_ch_dict, show_crosshair, show_vol)
+
+        if total_rendered == 0:
+            st.warning("⚠️ Selected filter / date ki 5m candle data dorkaledu (yfinance 5m history usually last ~55–60 rojulu matrame untundi).")
         return
 
     # =========================================================
