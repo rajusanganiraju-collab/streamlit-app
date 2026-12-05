@@ -29,8 +29,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scanner_bot.py
-        - name: Run AI Strategy Analytics Bot
+
+      - name: Run AI Strategy Analytics Bot
         env:
-          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_CREDENTIALS }}
           FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: python ai_strategy_bot.py
