@@ -500,6 +500,11 @@ def scan_new_5m_alerts(today_map, df_5m_all, df_1d_all, df_nifty, today_str, now
         if now_t < dt_time(9, 30):
             if len(matched) < 3 or not (any("Sniper" in s for s in matched) and any("VWAP-Cross" in s for s in matched)):
                 continue
+        # 10. 🤖 All Moves (AI 70%+)
+            _open_drv = (abs(op - lo) < ltp * 0.003) if is_b else (abs(op - hi) < ltp * 0.003)
+            _ai_m_prob = 25 + (20 if vol_x >= 1.2 else 0) + (30 if (bull_p if is_b else bear_p) >= 75 else 0) + (25 if _open_drv else 0)
+            if _ai_m_prob >= 70:
+                matched.append("🤖All-Moves"); bonus_prob += 5
         elif len(matched) < 2:
             continue
 
