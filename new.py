@@ -11564,7 +11564,8 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
     for i, x in enumerate(led):
         bg = "row-dark" if i % 2 == 0 else "row-light"
         st_c = "#3fb950" if x["Outcome"] == "TGT" else ("#f85149" if x["Outcome"] == "SL" else "#38bdf8")
-        del_href = f"?del_leg_row={urllib.parse.quote(f'{x[\"Entry_Date\"]}|{x[\"Strategy\"]}|{x[\"Symbol\"]}')}"
+        _leg_row_key = f"{x['Entry_Date']}|{x['Strategy']}|{x['Symbol']}"
+        del_href = f"?del_leg_row={urllib.parse.quote(_leg_row_key)}"
         led_rows += (
             f"<tr class='{bg}'><td style='color:#79c0ff;'>{x['Entry_Date']}</td>"
             f"<td style='text-align:left;color:#c9d1d9;'>{_html.escape(x['Strategy'])}</td>"
