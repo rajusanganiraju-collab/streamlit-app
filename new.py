@@ -11501,7 +11501,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     min_val = min(min_val, _lz["sl"], _lz["tgt"], _lz["z_low"])
                     max_val = max(max_val, _lz["sl"], _lz["tgt"], _lz["z_high"])
             elif (
-                timeframe in ("Intraday (5m)", "Daily Chart", "Weekly Chart"
+                timeframe in ("Intraday (5m)", "Daily Chart", "Weekly Chart")
                 and fetch_sym != "^VWAP_BS"
                 and key_suffix in ("main_buy", "main_sell", "pin", "search")
                 and str(_UI.get("watchlist_mode", "")) in ("Legendary Strategy 🏆", "Swing Trading 📈")
