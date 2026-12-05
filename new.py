@@ -10791,7 +10791,7 @@ def render_paper_trading_terminal(df_all_stocks):
                 f_s = f"{exit_pick}.NS"
                 cur_p = float(lu.get(exit_pick, 0) or _SS['chart_trades'].get(f_s, {}).get('entry', 0))
                 _exec_chart_trade(f_s, "EXIT", cur_p, 0, 0)
-                st.rerun(scope="fragment")
+                st.rerun()
     else:
         st.info("📝 No active paper trades right now. Open any chart in Grid (1, 2, 4, 6) and click BUY or SELL!")
 
@@ -10800,7 +10800,7 @@ def render_paper_trading_terminal(df_all_stocks):
             st.dataframe(df_pt.iloc[::-1], use_container_width=True, hide_index=True)
             if st.button("🗑️ Clear Closed Paper TradeBook", key="clr_pt_btn"):
                 save_paper_tradebook_df(pd.DataFrame(columns=df_pt.columns))
-                st.rerun(scope="fragment")
+                st.rerun()
         else:
             st.caption("No closed paper trades yet.")
 
@@ -13352,7 +13352,7 @@ def render_live_ui():
                     if new_sel_ai != st.session_state.selected_ai_strats:
                         st.session_state.selected_ai_strats = new_sel_ai if new_sel_ai else ["All Moves"]
                         _UI['selected_ai_strats'] = list(st.session_state.selected_ai_strats)
-                        st.rerun(scope="fragment")
+                        st.rerun()
                 move_type_filter = st.session_state.selected_ai_strats
 
             elif watchlist_mode == "Swing Trading 📈":
@@ -13372,7 +13372,7 @@ def render_live_ui():
                     if new_sel_sw != st.session_state.selected_sw_strats:
                         st.session_state.selected_sw_strats = new_sel_sw if new_sel_sw else ["All Swing Stocks"]
                         _UI['selected_sw_strats'] = list(st.session_state.selected_sw_strats)
-                        st.rerun(scope="fragment")
+                        st.rerun()
                 move_type_filter = st.session_state.selected_sw_strats
 
             elif watchlist_mode == "Legendary Strategy 🏆":
