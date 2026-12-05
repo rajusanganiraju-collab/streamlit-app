@@ -7435,6 +7435,102 @@ st.markdown("""
         min-height: 38px !important;
         font-size: 13px !important;
     }
+    /* ⌖ Mini-Chart Crosshair Toggle Button (Fullscreen icon pakkana) */
+    .mc-xhair-btn {
+        position: absolute !important;
+        top: 2px !important;
+        right: 30px !important;
+        z-index: 125 !important;
+        width: 24px !important;
+        height: 22px !important;
+        border-radius: 4px !important;
+        border: 1px solid #4b5563 !important;
+        background: rgba(22, 27, 34, 0.90) !important;
+        color: #e6edf3 !important;
+        font-size: 13px !important;
+        line-height: 20px !important;
+        text-align: center !important;
+        cursor: pointer !important;
+        padding: 0 !important;
+        opacity: 0;
+        transition: opacity 0.15s ease, background 0.15s ease;
+        user-select: none;
+        touch-action: manipulation;
+    }
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover .mc-xhair-btn,
+    div[data-testid="stFullScreenFrame"]:fullscreen .mc-xhair-btn,
+    .mc-xhair-btn.active {
+        opacity: 1 !important;
+    }
+    .mc-xhair-btn.active {
+        background: #ffffff !important;
+        color: #000000 !important;
+        border-color: #ffffff !important;
+        font-weight: 900 !important;
+    }
+    @media screen and (max-width: 768px) {
+        .mc-xhair-btn,
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) div[data-testid="stElementToolbar"],
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) button[title="View fullscreen"] {
+            opacity: 1 !important;
+            pointer-events: auto !important;
+        }
+    }
+    .mc-xhair-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 110;
+        pointer-events: none;
+        display: none;
+        overflow: hidden;
+    }
+    .mc-xhair-layer.active {
+        display: block;
+        pointer-events: auto;
+        cursor: crosshair;
+        touch-action: none;
+    }
+    .mc-xh-vline {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 0;
+        border-left: 1px dashed rgba(255, 255, 255, 0.55);
+        pointer-events: none;
+    }
+    .mc-xh-hline {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 0;
+        border-top: 1px dashed rgba(255, 255, 255, 0.55);
+        pointer-events: none;
+    }
+    .mc-xh-price {
+        position: absolute;
+        right: 2px;
+        transform: translateY(-50%);
+        background: #ffffff;
+        color: #000000;
+        font: 700 10.5px/1.2 monospace;
+        padding: 2px 5px;
+        border-radius: 2px;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+    }
+    .mc-xh-time {
+        position: absolute;
+        bottom: 2px;
+        transform: translateX(-50%);
+        background: #ffffff;
+        color: #000000;
+        font: 700 10px/1.2 monospace;
+        padding: 2px 5px;
+        border-radius: 2px;
+        white-space: nowrap;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -10063,7 +10159,14 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 height=240 if show_vol else 205,
                 paper_bgcolor='#0b0e14', plot_bgcolor='#0b0e14',
                 showlegend=False, xaxis_rangeslider_visible=False,
-                hovermode='closest' if show_crosshair else False, dragmode=False
+                hovermode='closest' if show_crosshair else False, dragmode=False,
+                meta={
+                    "times": (
+                        chart_times.strftime("%d/%m %H:%M").tolist()
+                        if timeframe == "Intraday (5m)"
+                        else chart_times.strftime("%d/%m/%y").tolist()
+                    )
+                }
             )
             fig.add_annotation(
                 text=title_html, xref="paper", yref="paper",
@@ -13993,10 +14096,119 @@ def render_live_ui():
                 }};
 
                 parentWin.applyRight20State(true);
+                // 5. Mini-Chart Crosshair (Dashed Lines + White Price & Time Boxes Only)
+                parentWin.attachMiniCrosshairs = function() {{
+                    const plots = parentDoc.querySelectorAll('.js-plotly-plot');
+                    plots.forEach(gd => {{
+                        const host = gd.closest('[data-testid="stFullScreenFrame"]') || gd.parentElement;
+                        if (!host || host.querySelector('.mc-xhair-btn')) return;
+                        if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+
+                        const btn = parentDoc.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'mc-xhair-btn';
+                        btn.title = 'Toggle Crosshair (Price & Time)';
+                        btn.innerHTML = '⌖';
+
+                        const layer = parentDoc.createElement('div');
+                        layer.className = 'mc-xhair-layer';
+                        layer.innerHTML =
+                            '<div class="mc-xh-vline" style="display:none;"></div>' +
+                            '<div class="mc-xh-hline" style="display:none;"></div>' +
+                            '<div class="mc-xh-price" style="display:none;"></div>' +
+                            '<div class="mc-xh-time" style="display:none;"></div>';
+
+                        const vline = layer.querySelector('.mc-xh-vline');
+                        const hline = layer.querySelector('.mc-xh-hline');
+                        const pBox  = layer.querySelector('.mc-xh-price');
+                        const tBox  = layer.querySelector('.mc-xh-time');
+
+                        function hideLines() {{
+                            vline.style.display = 'none';
+                            hline.style.display = 'none';
+                            pBox.style.display  = 'none';
+                            tBox.style.display  = 'none';
+                        }}
+
+                        function updateAt(clientX, clientY) {{
+                            const fl = gd._fullLayout;
+                            if (!fl || !fl.xaxis || !fl.yaxis) return;
+                            const rect = gd.getBoundingClientRect();
+                            const px = clientX - rect.left;
+                            const py = clientY - rect.top;
+                            const xa = fl.xaxis, ya = fl.yaxis;
+
+                            if (px < xa._offset || px > xa._offset + xa._length) return;
+
+                            const [xMin, xMax] = xa.range;
+                            const xFrac = (px - xa._offset) / xa._length;
+                            const times = (fl.meta && fl.meta.times) ? fl.meta.times : [];
+                            const rawIdx = Math.round(xMin + xFrac * (xMax - xMin));
+                            const idx = times.length ? Math.max(0, Math.min(times.length - 1, rawIdx)) : rawIdx;
+                            const snapX = times.length ? (xa._offset + ((idx - xMin) / (xMax - xMin)) * xa._length) : px;
+
+                            vline.style.display = 'block';
+                            vline.style.left = snapX + 'px';
+                            if (times[idx]) {{
+                                tBox.style.display = 'block';
+                                tBox.style.left = Math.max(38, Math.min(rect.width - 44, snapX)) + 'px';
+                                tBox.textContent = times[idx];
+                            }}
+
+                            if (py >= ya._offset && py <= ya._offset + ya._length) {{
+                                const [yMin, yMax] = ya.range;
+                                const yFrac = (py - ya._offset) / ya._length;
+                                const price = yMax - yFrac * (yMax - yMin);
+
+                                hline.style.display = 'block';
+                                hline.style.top = py + 'px';
+                                pBox.style.display = 'block';
+                                pBox.style.top = Math.max(12, Math.min(rect.height - 14, py)) + 'px';
+                                pBox.textContent = price.toFixed(2);
+                            }} else {{
+                                hline.style.display = 'none';
+                                pBox.style.display = 'none';
+                            }}
+                        }}
+
+                        btn.addEventListener('click', (e) => {{
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const isOn = btn.classList.toggle('active');
+                            layer.classList.toggle('active', isOn);
+                            if (!isOn) hideLines();
+                        }});
+
+                        layer.addEventListener('mousemove', (e) => updateAt(e.clientX, e.clientY));
+                        layer.addEventListener('mouseleave', hideLines);
+
+                        layer.addEventListener('touchstart', (e) => {{
+                            if (e.touches && e.touches[0]) {{
+                                e.preventDefault();
+                                updateAt(e.touches[0].clientX, e.touches[0].clientY);
+                            }}
+                        }}, {{ passive: false }});
+
+                        layer.addEventListener('touchmove', (e) => {{
+                            if (e.touches && e.touches[0]) {{
+                                e.preventDefault();
+                                updateAt(e.touches[0].clientX, e.touches[0].clientY);
+                            }}
+                        }}, {{ passive: false }});
+
+                        host.appendChild(layer);
+                        host.appendChild(btn);
+                    }});
+                }};
+
+                parentWin.attachMiniCrosshairs();
+                setTimeout(parentWin.attachMiniCrosshairs, 500);
+
                 if (parentWin._rpSyncInterval) clearInterval(parentWin._rpSyncInterval);
                 parentWin._rpSyncInterval = setInterval(() => {{
                     parentWin.applyRight20State(false);
                     parentWin.sync5mPopupUI(false);
+                    if (parentWin.attachMiniCrosshairs) parentWin.attachMiniCrosshairs();
                 }}, 300);
 
                 if (parentWin._stCdInterval) clearInterval(parentWin._stCdInterval);
