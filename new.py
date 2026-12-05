@@ -11096,6 +11096,7 @@ def _fetch_leg_daily_ohlc_batch(syms_tuple):
             d = d.dropna(subset=["Open", "High", "Low", "Close"])
             if not d.empty:
                 d.index = pd.to_datetime(d.index).tz_localize(None)
+                d["SMA_5"] = d["Close"].rolling(5).mean()
                 d["SMA_50"] = d["Close"].rolling(50).mean()
                 d["SMA_150"] = d["Close"].rolling(150).mean()
                 d["SMA_200"] = d["Close"].rolling(200).mean()
@@ -11107,6 +11108,7 @@ def _fetch_leg_daily_ohlc_batch(syms_tuple):
                     d = raw[t].dropna(subset=["Open", "High", "Low", "Close"]).copy()
                     if not d.empty:
                         d.index = pd.to_datetime(d.index).tz_localize(None)
+                        d["SMA_5"] = d["Close"].rolling(5).mean()
                         d["SMA_50"] = d["Close"].rolling(50).mean()
                         d["SMA_150"] = d["Close"].rolling(150).mean()
                         d["SMA_200"] = d["Close"].rolling(200).mean()
@@ -12400,6 +12402,8 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 if 'SMA_50' in df_chart.columns: fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_50'], mode='lines', line=dict(color='#FFD700', width=1.3), showlegend=False, hoverinfo='skip'), **rc)
                 if 'SMA_150' in df_chart.columns: fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_150'], mode='lines', line=dict(color='#00BFFF', width=1.3, dash='dash'), showlegend=False, hoverinfo='skip'), **rc)
                 if 'SMA_200' in df_chart.columns: fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_200'], mode='lines', line=dict(color='#FF4500', width=1.6), showlegend=False, hoverinfo='skip'), **rc)
+                if 'SMA_5' in df_chart.columns and "RSI(2)" in str(_si or "").upper():
+                    fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_5'], mode='lines', line=dict(color='#f472b6', width=1.6), showlegend=False, hoverinfo='skip'), **rc)
             elif timeframe == "Weekly Chart":
                 if 'SMA_10' in df_chart.columns: fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_10'], mode='lines', line=dict(color='#FFD700', width=1.3), showlegend=False, hoverinfo='skip'), **rc)
                 if 'SMA_40' in df_chart.columns: fig.add_trace(go.Scatter(x=x_idx, y=df_chart['SMA_40'], mode='lines', line=dict(color='#FF4500', width=1.6), showlegend=False, hoverinfo='skip'), **rc)
@@ -16735,6 +16739,7 @@ def render_live_ui():
                                     df_h['SMA_40'] = df_h['Close'].rolling(40).mean()
                                     weekly_charts[sym] = df_h
                                 else:
+                                    df_h['SMA_5'] = df_h['Close'].rolling(5).mean()
                                     df_h['SMA_50'] = df_h['Close'].rolling(50).mean()
                                     df_h['SMA_150'] = df_h['Close'].rolling(150).mean()
                                     df_h['SMA_200'] = df_h['Close'].rolling(200).mean()
