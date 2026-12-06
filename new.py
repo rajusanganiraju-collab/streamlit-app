@@ -12725,8 +12725,6 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     f"{_p_sign_an}₹{_pnl_rs_an:,.0f} ({_p_sign_an}{_pnl_pct_an:.1f}%)</span>"
                     f"</div>"
                     f"<div style='font-size:9.5px; font-family:monospace; color:#c9d1d9; margin-top:3px; padding-left:22px;'>"
-                    f"<span style='color:#38bdf8;'>{_lbl_in}: ₹{_ent_an:.1f}</span> → "
-                    f"<span style='color:{_p_col_an};'>{_lbl_out}: ₹{_ext_an:.1f}</span><br>"
                     f"<span style='color:#ffd700;'>Now: ₹{_now_an:.1f} "
                     f"<span style='color:{_ps_col_an}; font-weight:bold;'>({_post_pct:+.1f}%, {_ps_sign_an}₹{_post_amt:,.0f})</span></span>"
                     f"</div></div>",
@@ -12906,7 +12904,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             fig.update_layout(
                 autosize=True,
                 margin=dict(l=2, r=38 if show_crosshair else 12, t=2, b=16 if show_crosshair else 2),
-                height=(205 if show_vol else 168) if _is_hit_closed else (240 if show_vol else 205),
+                height=(218 if show_vol else 182) if _is_hit_closed else (240 if show_vol else 205),
                 paper_bgcolor='#0b0e14', plot_bgcolor='#0b0e14',
                 showlegend=False, xaxis_rangeslider_visible=False,
                 hovermode='closest' if show_crosshair else False, dragmode=False,
