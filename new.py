@@ -3474,15 +3474,35 @@ def _strip_html_tags(raw_html, main_title=""):
     return " • ".join(parts[:2])
 
 
+_QUOTE_PAGE_PATTERNS = (
+    "share price", "stock price", "stock chart", "& chart", "price & chart",
+    "price chart", "live price", "live quote", "nse:", "bse:", "share rate",
+    "stock rate", "price today", "52 week", "52-week", "market cap",
+    "pe ratio", "fundamental analysis", "technical analysis", "forecast 202",
+    "price target 202", "moneycontrol", "tickertape", "trendlyne", "screener",
+    "groww", "5paisa", "angel one", "investing.com", "yahoo finance"
+)
+
+
 def _is_clear_factual_news(title_str):
     t_clean = str(title_str or "").strip()
-    t_low = t_clean.lower()
-    if len(t_clean) < 22:
+    # Hyphens / en-dash / extra spaces normalize chesi check
+    t_norm = _re.sub(r"[\u2013\u2014\-]+", " ", t_clean.lower())
+    t_norm = _re.sub(r"\s+", " ", t_norm).strip()
+    if len(t_clean) < 25:
         return False
-    # Sagam lo cut ayina headlines (..., …, -, :) skip
-    if t_clean.endswith(("...", "…", "-", ":", "–", "—")):
+    # Sagam lo cut ayina headlines skip
+    if t_clean.endswith(("...", "…", "-", ":", "–", "—", "|")):
         return False
-    if any(jw in t_low for jw in _JUNK_NEWS_WORDS):
+    # Live share-price / chart pages skip
+    if any(qp in t_norm for qp in _QUOTE_PAGE_PATTERNS):
+        return False
+    if any(jw in t_norm for jw in _JUNK_NEWS_WORDS):
+        return False
+    # Stock name + "share" / "stock" / "limited" matrame unna meaningless titles skip
+    if _re.search(r"\b(limited|ltd)\s+share\b", t_norm) and not any(
+        w in t_norm for w in ("profit", "loss", "order", "deal", "dividend", "result", "q1", "q2", "q3", "q4", "acquir", "usfda", "sebi", "rbi", "stake", "buyback", "bonus", "split", "target", "upgrade", "downgrade", "launch", "plant", "crore", "million", "billion", "jumps", "surges", "falls", "drops", "rises", "wins", "bags")
+    ):
         return False
     return True
 
@@ -3729,7 +3749,7 @@ def _wrap_hover_text(txt, width=32):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def fetch_live_stock_news_batch(symbols_tuple, max_age_hours=24):
+def fetch_live_stock_news_batch(symbols_tuple, max_age_hours=24, _v=2):
     """
     Fetches stock news within `max_age_hours` (default 24h), translates to Telugu,
     and wraps `title` cleanly so Mini-Chart hover tooltips never get cut off.
@@ -3743,7 +3763,10 @@ def fetch_live_stock_news_batch(symbols_tuple, max_age_hours=24):
         when_str = "1d" if max_age_hours <= 24 else "7d"
 
         try:
-            q = urllib.parse.quote(f'"{clean_sym}" share OR stock NSE when:{when_str}')
+            q = urllib.parse.quote(
+                f'"{clean_sym}" (profit OR loss OR results OR order OR contract OR deal OR dividend OR buyback OR USFDA OR SEBI OR RBI OR acquires OR stake OR upgrade OR downgrade OR launch) '
+                f'-"share price" -"stock price" -"live chart" -"quote" when:{when_str}'
+            )
             rss_url = (
                 f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
             )
@@ -4117,7 +4140,7 @@ def run_news_vol_price_strategy(
             "Link": n_info["link"],
         })
 
-        if is_most_imp:
+        if is_most_imp and bias != 0:
             sig_col_hex = "#3fb950" if is_bull_price else "#ff5252"
             important_flash_list.append((
                 age_h_val,
@@ -4591,7 +4614,7 @@ def _gemini_polish_news_batch(items_tuple):
 
 
 @st.cache_data(ttl=240, show_spinner=False)
-def _fetch_market_news_raw():
+def _fetch_market_news_raw(_v=2):
     """Fetches Complete High-Impact Corporate, Indian Macro, Global & V.V. Important News across 24h"""
     now_utc = datetime.now(ZoneInfo("UTC"))
     queries = {
@@ -4803,9 +4826,11 @@ def fetch_indian_and_global_market_news():
         v_col = "#3fb950" if vp.get("bias", 0) > 0 else ("#ff5252" if vp.get("bias", 0) < 0 else "#ffd700")
         _add_flash(f"<span style='color:{v_col};font-weight:bold;'>[{_html.escape(v_cat)}]</span>", vp.get("ticker_te") or vp.get("title"), vp.get("age_h", 1.0))
 
-    # 2. Live Stock Catalyst Flashes
+    # 2. Live Stock Catalyst Flashes (Block any share-price / chart / truncated junk)
+    _te_junk = ("షేర్ ధర", "స్టాక్ ధర", "ప్రత్యక్షప్రసార", "ధర & చార్ట్", "కీలక గణాంకాలు", "ఫిజికల్ షేర్", "...")
     for sf in _SS.get("latest_stock_flash_te", [])[:4]:
-        flash_parts.append(sf)
+        if not any(tj in str(sf) for tj in _te_junk):
+            flash_parts.append(sf)
 
     # 3. Clean Corporate Stock News (Q-Results, Orders, Approvals — Complete Sentences Only)
     for sp in out.get("stocks", [])[:6]:
