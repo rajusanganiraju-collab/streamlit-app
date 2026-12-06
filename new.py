@@ -8133,7 +8133,7 @@ st.markdown("""
     }
     .flash-ticker-move {
         display: inline-block;
-        animation: flashScroll 95s linear infinite;
+        animation: flashScroll 35s linear infinite;
         font-size: 13px !important;
         font-weight: 700 !important;
         color: #ffffff;
