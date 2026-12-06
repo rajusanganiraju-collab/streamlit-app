@@ -6962,18 +6962,7 @@ def render_closed_trades_table(df_closed):
         mini_svg = _build_closed_trade_hover_svg(
             sym, chart_map.get(sym), buy_p, sell_p, buy_date_val, sell_date_val, pnl_rs, pnl_pct, qty
         )
-        _oc_5m = str(pk.get("outcome_code", "")).upper()
-                _st_5m = str(pk.get("status", "")).upper()
-                _is_tgt_5m = (_oc_5m == "TGT") or ("TGT HIT" in _st_5m)
-                _is_sl_5m = (_oc_5m == "SL") or ("SL HIT" in _st_5m)
-                _now_5m = float(lu_all.get(sym, {}).get("P", day_cl) or day_cl) if _cur_dt == today_str else day_cl
-                base_r["Alert_Outcome"] = "TGT" if _is_tgt_5m else ("SL" if _is_sl_5m else _oc_5m)
-                base_r["Alert_Exit"] = float(pk.get("tg", 0) or 0) if _is_tgt_5m else (float(pk.get("sl", 0) or 0) if _is_sl_5m else day_cl)
-                base_r["Alert_Now"] = _now_5m
-                base_r["Alert_Qty"] = int(pk.get("_qty", 0) or 0)
-                base_r["Alert_PnL_Rs"] = float(pk.get("_pnl_rs", 0.0) or 0.0)
-                base_r["Alert_PnL_Pct"] = float(pk.get("_pnl_pct", 0.0) or 0.0)
-
+        
         html += (
             f'<tr class="{bg_class}">'
             f'<td style="text-align:left;">{buy_date_val}</td>'
@@ -9550,6 +9539,19 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 base_r["Alert_SL"] = float(pk.get("sl", 0) or 0)
                 base_r["Alert_TGT"] = float(pk.get("tg", 0) or 0)
                 base_r["Alert_Status"] = str(pk.get("status", "")).strip()
+                _oc_5m = str(pk.get("outcome_code", "")).upper()
+                _st_5m = str(pk.get("status", "")).upper()
+                _is_tgt_5m = (_oc_5m == "TGT") or ("TGT HIT" in _st_5m)
+                _is_sl_5m = (_oc_5m == "SL") or ("SL HIT" in _st_5m)
+                _now_5m = float(lu_all.get(sym, {}).get("P", day_cl) or day_cl) if _cur_dt == today_str else day_cl
+                base_r["Alert_Outcome"] = "TGT" if _is_tgt_5m else ("SL" if _is_sl_5m else _oc_5m)
+                base_r["Alert_Exit"] = float(pk.get("tg", 0) or 0) if _is_tgt_5m else (float(pk.get("sl", 0) or 0) if _is_sl_5m else day_cl)
+                base_r["Alert_Now"] = _now_5m
+                base_r["Alert_Qty"] = int(pk.get("_qty", 0) or 0)
+                base_r["Alert_PnL_Rs"] = float(pk.get("_pnl_rs", 0.0) or 0.0)
+                base_r["Alert_PnL_Pct"] = float(pk.get("_pnl_pct", 0.0) or 0.0)
+
+                if side_u == "BUY":
 
                 if side_u == "BUY":
                     buy_rows.append(base_r)
@@ -12677,7 +12679,8 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     "pin", value=is_pinned, key=cb_key, label_visibility="collapsed",
                     on_change=_on_pin_checkbox_change, args=(fetch_sym, display_sym, cb_key)
                 )
-                _is_an_chart = (
+
+            _is_an_chart = (
                 str(key_suffix).startswith("alert_5m_term")
                 or str(key_suffix).startswith("ai_an_chart")
                 or str(key_suffix).startswith("leg_an_chart")
