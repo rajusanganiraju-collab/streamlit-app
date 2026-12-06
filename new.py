@@ -3474,34 +3474,34 @@ def _strip_html_tags(raw_html, main_title=""):
     return " • ".join(parts[:2])
 
 
-_QUOTE_PAGE_PATTERNS = (
-    "share price", "stock price", "stock chart", "& chart", "price & chart",
-    "price chart", "live price", "live quote", "nse:", "bse:", "share rate",
-    "stock rate", "price today", "52 week", "52-week", "market cap",
-    "pe ratio", "fundamental analysis", "technical analysis", "forecast 202",
-    "price target 202", "moneycontrol", "tickertape", "trendlyne", "screener",
-    "groww", "5paisa", "angel one", "investing.com", "yahoo finance"
+_QUOTE_PAGE_REGEX = _re.compile(
+    r"(share\s+price\s*(live|today|nse|bse|chart|quote|target\s*202|forecast)|"
+    r"stock\s+price\s*(live|today|nse|bse|chart|quote|&)|"
+    r"live\s+(share|stock)\s+price|price\s*&\s*chart|nse\s*:\s*[a-z0-9&\-]+\s*(stock|share)\s*price|"
+    r"physical\s+share|re-?lodgement|postal\s+ballot|trading\s+window|board\s+meeting\s+intimation|"
+    r"key\s+metrics|valuation\s+and\s+sector|52[\-\s]week\s+high\s+low\s+today)",
+    _re.I
 )
 
 
 def _is_clear_factual_news(title_str):
     t_clean = str(title_str or "").strip()
-    # Hyphens / en-dash / extra spaces normalize chesi check
     t_norm = _re.sub(r"[\u2013\u2014\-]+", " ", t_clean.lower())
     t_norm = _re.sub(r"\s+", " ", t_norm).strip()
-    if len(t_clean) < 25:
+    if len(t_clean) < 22:
         return False
-    # Sagam lo cut ayina headlines skip
-    if t_clean.endswith(("...", "…", "-", ":", "–", "—", "|")):
-        return False
-    # Live share-price / chart pages skip
-    if any(qp in t_norm for qp in _QUOTE_PAGE_PATTERNS):
+    if _QUOTE_PAGE_REGEX.search(t_norm):
         return False
     if any(jw in t_norm for jw in _JUNK_NEWS_WORDS):
         return False
-    # Stock name + "share" / "stock" / "limited" matrame unna meaningless titles skip
-    if _re.search(r"\b(limited|ltd)\s+share\b", t_norm) and not any(
-        w in t_norm for w in ("profit", "loss", "order", "deal", "dividend", "result", "q1", "q2", "q3", "q4", "acquir", "usfda", "sebi", "rbi", "stake", "buyback", "bonus", "split", "target", "upgrade", "downgrade", "launch", "plant", "crore", "million", "billion", "jumps", "surges", "falls", "drops", "rises", "wins", "bags")
+    # Kevalam company name + "share price" matrame unna quote pages block (real verbs unte allow)
+    if ("share price" in t_norm or "stock price" in t_norm) and not any(
+        w in t_norm for w in (
+            "rises", "jumps", "surges", "soars", "gains", "falls", "drops", "slumps", "plunges",
+            "tumbles", "crashes", "profit", "loss", "q1", "q2", "q3", "q4", "result", "order",
+            "deal", "contract", "dividend", "buyback", "usfda", "sebi", "rbi", "acquir", "stake",
+            "upgrade", "downgrade", "target", "crore", "billion", "million", "why ", "after "
+        )
     ):
         return False
     return True
@@ -4614,116 +4614,125 @@ def _gemini_polish_news_batch(items_tuple):
 
 
 @st.cache_data(ttl=240, show_spinner=False)
-def _fetch_market_news_raw(_v=2):
-    """Fetches Complete High-Impact Corporate, Indian Macro, Global & V.V. Important News across 24h"""
+def _fetch_market_news_raw(_v=3):
+    """Fetches Complete High-Impact Corporate, Indian Macro, Global & V.V. Important News (Weekend-Safe)"""
     now_utc = datetime.now(ZoneInfo("UTC"))
+    ist_now = now_ist()
+    # Sat / Sun / Mon morning lo 3 days window; migata weekdays lo 2 days window (epudu empty avvakunda)
+    is_weekend_like = (ist_now.weekday() >= 5) or (ist_now.weekday() == 0 and ist_now.time() < dt_time(10, 0))
+    when_win = "3d" if is_weekend_like else "2d"
+    max_age_h = 72.0 if is_weekend_like else 36.0
+
     queries = {
         "vv_imp": (
-            '("RBI" OR "repo rate" OR "Union Budget" OR "war" OR "missile" OR "airstrike"'
-            ' OR "US Fed" OR "Federal Reserve" OR "Trump tariff" OR "Brent crude"'
-            ' OR "SEBI" OR "India GDP" OR "India inflation") India OR market when:1d'
+            f'("RBI" OR "repo rate" OR "Union Budget" OR "war" OR "missile" OR "airstrike"'
+            f' OR "US Fed" OR "Federal Reserve" OR "Trump tariff" OR "Brent crude"'
+            f' OR "SEBI" OR "India GDP" OR "India inflation") India OR market when:{when_win}'
         ),
         "india": (
-            '("RBI" OR "SEBI" OR "FII" OR "inflation" OR "GDP" OR "GST collection"'
-            ' OR "repo rate" OR "Nifty" OR "Sensex" OR "fiscal deficit") when:1d'
+            f'("RBI" OR "SEBI" OR "FII" OR "inflation" OR "GDP" OR "GST"'
+            f' OR "Nifty" OR "Sensex" OR "Indian stock market" OR "rupee") when:{when_win}'
         ),
         "global": (
-            '("US Fed" OR "Federal Reserve" OR "Wall Street" OR "Dow Jones" OR "Nasdaq"'
-            ' OR "Brent crude" OR "OPEC" OR "US inflation" OR "tariff" OR "bond yield") when:1d'
+            f'("US Fed" OR "Federal Reserve" OR "Wall Street" OR "Dow Jones" OR "Nasdaq"'
+            f' OR "Brent crude" OR "OPEC" OR "US inflation" OR "tariff" OR "gold price") when:{when_win}'
         ),
         "stocks": (
-            '("net profit rises" OR "profit jumps" OR "profit falls" OR "net loss"'
-            ' OR "bagged order" OR "wins order" OR "order win" OR "USFDA" OR "acquires"'
-            ' OR "dividend" OR "buyback" OR "beats estimates" OR "misses estimates") NSE when:1d'
+            f'("profit" OR "results" OR "order" OR "contract" OR "USFDA" OR "acquires"'
+            f' OR "dividend" OR "buyback" OR "stake" OR "Q1" OR "Q2" OR "Q3" OR "Q4") (NSE OR Sensex OR Nifty) when:{when_win}'
         ),
     }
     out = {"india": [], "global": [], "stocks": [], "vv_imp": []}
 
-    def _pull_rss(key, q_str, limit_n=14):
+    def _parse_feed_xml(xml_bytes, key, limit_n=14, relaxed=False):
         items_by_key = {}
         is_macro_feed = key in ("india", "global", "vv_imp")
         try:
-            q = urllib.parse.quote(q_str)
-            url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){q}&hl=en-IN&gl=IN&ceid=IN:en"
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4.5)
-            if r.status_code == 200 and r.content:
-                root = ET.fromstring(r.content)
-                for it in root.findall("./channel/item"):
-                    raw_title = (it.findtext("title") or "").strip()
-                    clean_t = _clean_en_headline(raw_title)
-                    if not _has_real_market_impact(clean_t, is_macro=is_macro_feed):
+            root = ET.fromstring(xml_bytes)
+            for it in root.findall("./channel/item"):
+                raw_title = (it.findtext("title") or "").strip()
+                clean_t = _clean_en_headline(raw_title).rstrip(" .…")
+                if not _is_clear_factual_news(clean_t):
+                    continue
+                if (not relaxed) and (not _has_real_market_impact(clean_t, is_macro=is_macro_feed)):
+                    continue
+
+                tag, bias = _classify_headline(clean_t, is_macro=is_macro_feed)
+                stk_sym, is_nse = _extract_stock_from_headline(clean_t)
+                is_vv, vv_cat = _detect_vv_imp_category(clean_t)
+
+                if key == "vv_imp" and not is_vv:
+                    continue
+                if key == "stocks" and (not relaxed) and (not is_nse):
+                    continue
+                if key == "india" and not is_nse:
+                    stk_sym = "🇮🇳 INDIA MKT"
+                elif key == "global" and not is_nse:
+                    stk_sym = "🌍 GLOBAL"
+                elif key == "vv_imp" and not is_nse:
+                    stk_sym = vv_cat or "🚨 BREAKING"
+
+                desc_clean = _strip_html_tags(it.findtext("description") or "", clean_t)
+                link = (it.findtext("link") or "").strip()
+                pub_s = (it.findtext("pubDate") or "").strip()
+                age_h = 4.0
+                if pub_s:
+                    try:
+                        dt_p = parsedate_to_datetime(pub_s)
+                        if dt_p.tzinfo is None:
+                            dt_p = dt_p.replace(tzinfo=ZoneInfo("UTC"))
+                        age_h = max(0.1, (now_utc - dt_p.astimezone(ZoneInfo("UTC"))).total_seconds() / 3600.0)
+                    except Exception:
+                        age_h = 4.0
+
+                if age_h <= max_age_h:
+                    is_imp_m = is_vv or _is_most_important_catalyst(
+                        tag, clean_t, vol_x=2.5, day_c=2.5, age_h=min(age_h, 12.0), is_macro=is_macro_feed
+                    )
+                    dedup_k = stk_sym if (key == "stocks" and is_nse) else clean_t[:38].lower()
+                    if dedup_k in items_by_key:
+                        if age_h < items_by_key[dedup_k]["age_h"]:
+                            items_by_key[dedup_k]["age_h"] = round(age_h, 1)
                         continue
 
-                    tag, bias = _classify_headline(clean_t, is_macro=is_macro_feed)
-                    stk_sym, is_nse = _extract_stock_from_headline(clean_t)
-                    is_vv, vv_cat = _detect_vv_imp_category(clean_t)
+                    extra_pts = []
+                    if desc_clean:
+                        for seg in desc_clean.split(" • "):
+                            if seg.lower()[:30] not in clean_t.lower():
+                                extra_pts.append(seg)
 
-                    if key == "vv_imp" and not is_vv:
-                        continue
-                    if key == "stocks" and (not is_nse or bias == 0):
-                        continue
-                    if key == "india" and not is_nse:
-                        stk_sym = "🇮🇳 INDIA MKT"
-                    elif key == "global" and not is_nse:
-                        stk_sym = "🌍 GLOBAL"
-                    elif key == "vv_imp" and not is_nse:
-                        stk_sym = vv_cat or "🚨 BREAKING"
-
-                    desc_clean = _strip_html_tags(it.findtext("description") or "", clean_t)
-                    link = (it.findtext("link") or "").strip()
-                    pub_s = (it.findtext("pubDate") or "").strip()
-                    age_h = 4.0
-                    if pub_s:
-                        try:
-                            dt_p = parsedate_to_datetime(pub_s)
-                            if dt_p.tzinfo is None:
-                                dt_p = dt_p.replace(tzinfo=ZoneInfo("UTC"))
-                            age_h = max(0.1, (now_utc - dt_p.astimezone(ZoneInfo("UTC"))).total_seconds() / 3600.0)
-                        except Exception:
-                            age_h = 4.0
-
-                    if age_h <= 24.0:
-                        is_imp_m = is_vv or _is_most_important_catalyst(
-                            tag, clean_t, vol_x=2.5, day_c=2.5, age_h=age_h, is_macro=is_macro_feed
-                        )
-                        dedup_k = (
-                            stk_sym
-                            if (key == "stocks" and is_nse)
-                            else clean_t[:38].lower()
-                        )
-                        if dedup_k in items_by_key:
-                            existing = items_by_key[dedup_k]
-                            if age_h < existing["age_h"]:
-                                existing["age_h"] = round(age_h, 1)
-                            continue
-
-                        extra_pts = []
-                        if desc_clean:
-                            for seg in desc_clean.split(" • "):
-                                if seg.lower()[:30] not in clean_t.lower():
-                                    extra_pts.append(seg)
-
-                        items_by_key[dedup_k] = {
-                            "stock": stk_sym,
-                            "is_nse": is_nse,
-                            "title_en": clean_t,
-                            "extra_en": extra_pts[:2],
-                            "details_en_str": ". ".join(extra_pts[:2]),
-                            "link": link,
-                            "age_h": round(age_h, 1),
-                            "tag": vv_cat if is_vv else tag,
-                            "bias": bias,
-                            "is_imp": is_imp_m,
-                            "vv_imp": is_vv,
-                            "vv_cat": vv_cat,
-                        }
-                        if len(items_by_key) >= limit_n:
-                            break
+                    items_by_key[dedup_k] = {
+                        "stock": stk_sym,
+                        "is_nse": is_nse,
+                        "title_en": clean_t,
+                        "extra_en": extra_pts[:2],
+                        "details_en_str": ". ".join(extra_pts[:2]),
+                        "link": link,
+                        "age_h": round(age_h, 1),
+                        "tag": vv_cat if is_vv else tag,
+                        "bias": bias,
+                        "is_imp": is_imp_m,
+                        "vv_imp": is_vv,
+                        "vv_cat": vv_cat,
+                    }
+                    if len(items_by_key) >= limit_n:
+                        break
         except Exception:
             pass
         items_list = list(items_by_key.values())
         items_list.sort(key=lambda x: (0 if x.get("vv_imp") else (1 if x.get("is_imp") else 2), x["age_h"]))
-        return key, items_list
+        return items_list
+
+    def _pull_rss(key, q_str, limit_n=14):
+        try:
+            q = urllib.parse.quote(q_str)
+            url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6.0)
+            if r.status_code == 200 and r.content:
+                return key, _parse_feed_xml(r.content, key, limit_n=limit_n, relaxed=False)
+        except Exception:
+            pass
+        return key, []
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         futs = [ex.submit(_pull_rss, k, q, 14) for k, q in queries.items()]
@@ -4734,7 +4743,25 @@ def _fetch_market_news_raw(_v=2):
             except Exception:
                 pass
 
-    # Polish Top Priority items via Gemini for complete, crisp Telugu (no half-sentences)
+    # Fallback Direct RSS Feeds (Google News slow ayina leda weekend lo empty vachina direct ET / Mint feeds)
+    total_found = sum(len(out[k]) for k in ("vv_imp", "india", "global", "stocks"))
+    if total_found < 5:
+        fb_urls = [
+            ("india", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
+            ("stocks", "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms"),
+            ("india", "https://www.livemint.com/rss/markets"),
+        ]
+        for fb_k, fb_u in fb_urls:
+            try:
+                rf = requests.get(fb_u, headers={"User-Agent": "Mozilla/5.0"}, timeout=5.5)
+                if rf.status_code == 200 and rf.content:
+                    fb_items = _parse_feed_xml(rf.content, fb_k, limit_n=10, relaxed=True)
+                    if fb_items:
+                        out[fb_k].extend(fb_items)
+            except Exception:
+                continue
+
+    # Polish Top Priority items via Gemini for complete, crisp Telugu
     polish_pool = []
     seen_en = set()
     for k in ("vv_imp", "stocks", "india", "global"):
@@ -4747,15 +4774,14 @@ def _fetch_market_news_raw(_v=2):
 
     ai_tuple = tuple(
         (it["stock"], it["title_en"], it.get("details_en_str", ""), bool(it.get("vv_imp")))
-        for it in polish_pool[:22]
+        for it in polish_pool[:20]
     )
     ai_map = _gemini_polish_news_batch(ai_tuple)
     ai_by_en = {}
-    for idx_p, it in enumerate(polish_pool[:22]):
+    for idx_p, it in enumerate(polish_pool[:20]):
         if idx_p in ai_map:
             ai_by_en[it["title_en"]] = ai_map[idx_p]
 
-    # Fallback translation only for items not covered by Gemini
     fallback_en = []
     for k in ("vv_imp", "india", "global", "stocks"):
         for it in out[k]:
@@ -4770,7 +4796,7 @@ def _fetch_market_news_raw(_v=2):
         for it in out[k]:
             ai_obj = ai_by_en.get(it["title_en"])
             if ai_obj is not None:
-                if ai_obj.get("keep") is False:
+                if ai_obj.get("keep") is False and len(out[k]) > 3:
                     continue
                 t_te = str(ai_obj.get("ticker_te") or "").strip()
                 d_te = str(ai_obj.get("detail_te") or "").strip()
@@ -4785,10 +4811,8 @@ def _fetch_market_news_raw(_v=2):
                 it["details_te"] = d_te or it["title"]
                 it["impact_te"] = imp_te or _default_market_impact_te(it)
             else:
-                t_te = te_dict.get(it["title_en"], it["title_en"])
+                t_te = str(te_dict.get(it["title_en"], it["title_en"])).rstrip(" .…")
                 d_te = te_dict.get(it.get("details_en_str", ""), "") if it.get("details_en_str") else ""
-                if str(t_te).strip().endswith(("...", "…")):
-                    continue
                 it["title"] = t_te
                 it["ticker_te"] = t_te
                 it["details_te"] = d_te or t_te
