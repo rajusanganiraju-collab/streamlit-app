@@ -213,7 +213,36 @@ def fetch_nse_delivery_pct():
             continue
     return {}
 
-
+def fetch_nse_oi_spurts():
+    """NSE live OI spurts fetch chestundi (cloud IP block aithe safe ga {} return chestundi)."""
+    oi_map = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": "https://www.nseindia.com/market-data/oi-spurts",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    try:
+        sess = requests.Session()
+        sess.get("https://www.nseindia.com/market-data/oi-spurts", headers=headers, timeout=5)
+        r = sess.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", headers=headers, timeout=6)
+        if r.status_code == 200:
+            for item in r.json().get("data", []):
+                sym = str(item.get("symbol", "")).upper().strip()
+                if not sym or sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
+                    continue
+                cur_oi = float(item.get("latestOI") or item.get("currentOI") or 0)
+                prev_oi = float(item.get("prevOI") or 0)
+                if item.get("avgInOI") is not None:
+                    pct_oi = float(item.get("avgInOI"))
+                elif prev_oi > 0:
+                    pct_oi = ((cur_oi - prev_oi) / prev_oi) * 100.0
+                else:
+                    pct_oi = 0.0
+                oi_map[sym] = {"pct_oi": round(pct_oi, 2), "cur_oi": int(cur_oi), "prev_oi": int(prev_oi)}
+    except Exception:
+        pass
+    return oi_map
 def fetch_tv_live_quotes(symbols):
     out = {}
     minutes = get_minutes_passed()
@@ -726,6 +755,7 @@ def run_bot():
 
         sniper_map = run_orderflow_sniper(processed_5m)
         del_map = fetch_nse_delivery_pct()
+        oi_map = fetch_nse_oi_spurts()
 
         df_u = df_u_all[(df_u_all["Day_C"].abs() >= 1.0) & (df_u_all["VolX"] >= min_vol_x)].copy()
         all_ranked = []
@@ -884,6 +914,14 @@ def run_bot():
             elif is_s and float(row["UD_Vol_Ratio"]) <= 0.78 and float(row["RS_20D"]) < -1.0 and (row["SMA50"] <= 0 or ltp < row["SMA50"]) and (del_v == 0.0 or del_v >= 40.0) and bear_p >= 60.0:
                 matched.append("🏦Inst-Dump"); buckets.add("CATALYST"); bonus_prob += 7; has_bo = True
 
+            oi_info = oi_map.get(sym)
+            if oi_info:
+                oi_pct = float(oi_info.get("pct_oi", 0.0) or 0.0)
+                if oi_pct >= 8.0 and vol_x >= 1.1:
+                    if is_b and bull_p >= 58.0:
+                        matched.append(f"🔥OI-Long(+{oi_pct:.0f}%)"); buckets.add("CATALYST"); bonus_prob += 8; has_bo = True
+                    elif is_s and bear_p >= 58.0:
+                        matched.append(f"🩸OI-Short(+{oi_pct:.0f}%)"); buckets.add("CATALYST"); bonus_prob += 8; has_bo = True
             # FILTER 4: True Multi-Bucket Confluence
             if len(buckets) < 2 or len(matched) < 2:
                 continue
