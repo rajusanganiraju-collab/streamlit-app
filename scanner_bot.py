@@ -754,10 +754,51 @@ def run_bot():
             if (daily_atr / max(ltp, 1.0) * 100.0) < 1.8:
                 continue
 
-            # FILTER 2: ATR Fuel (<= 65%) & VWAP Extension (<= 1.5%)
+            d5 = processed_5m.get(ft)
+            if d5 is None or d5.empty:
+                continue
+            td = d5[d5.index.date == d5.index.date[-1]]
+            if len(td) < 3:
+                continue
+
+            # CLEAN VWAP IGNITION DETECTOR (0.8%–1.8% Body + 2.5x+ Vol + Strong Close)
+            is_clean_ign = False
+            ign_vol_x = 0.0
+            if "Volume" in d5.columns and len(d5) >= 8:
+                v_base_ign = float(d5["Volume"].iloc[:-2].tail(20).mean())
+                if v_base_ign > 0:
+                    for k_off in (-1, -2):
+                        ib = td.iloc[k_off]
+                        ip = td.iloc[k_off - 1]
+                        io, ih, il, ic = float(ib["Open"]), float(ib["High"]), float(ib["Low"]), float(ib["Close"])
+                        iv = float(ib["Volume"])
+                        ivw = float(ib["VWAP"]) if ("VWAP" in td.columns and pd.notna(ib["VWAP"])) else vwap
+                        irng = max(ih - il, 0.001)
+                        if iv < (v_base_ign * 2.5) or ((irng / max(io, 1.0)) * 100.0) > 2.3:
+                            continue
+                        if is_b:
+                            b_pct = ((ic - io) / max(io, 1.0)) * 100.0
+                            c_pos = (ic - il) / irng
+                            from_vw = (il <= ivw * 1.004) or (io <= ivw * 1.004) or (float(ip["Low"]) <= ivw * 1.004)
+                            if (0.8 <= b_pct <= 1.8) and (c_pos >= 0.75) and (ic > ivw) and from_vw and (ltp >= ic * 0.996):
+                                is_clean_ign = True
+                                ign_vol_x = round(iv / v_base_ign, 1)
+                                break
+                        else:
+                            b_pct = ((io - ic) / max(io, 1.0)) * 100.0
+                            c_pos = (ih - ic) / irng
+                            from_vw = (ih >= ivw * 0.996) or (io >= ivw * 0.996) or (float(ip["High"]) >= ivw * 0.996)
+                            if (0.8 <= b_pct <= 1.8) and (c_pos >= 0.75) and (ic < ivw) and from_vw and (ltp <= ic * 1.004):
+                                is_clean_ign = True
+                                ign_vol_x = round(iv / v_base_ign, 1)
+                                break
+
+            # FILTER 2: ATR Fuel & VWAP Extension (Clean VWAP Ignition gets 75% / 2.0% room)
             atr_used_pct = (max(hi - lo, abs(ltp - op)) / max(daily_atr, 0.01)) * 100.0
             vwap_dist_pct = (abs(ltp - vwap) / max(vwap, 1.0)) * 100.0
-            if atr_used_pct > 65.0 or vwap_dist_pct > 1.5:
+            max_atr_cap = 75.0 if is_clean_ign else 65.0
+            max_vwap_cap = 2.0 if is_clean_ign else 1.5
+            if atr_used_pct > max_atr_cap or vwap_dist_pct > max_vwap_cap:
                 continue
 
             # FILTER 3: Unified Sector Alignment + Max 1 Per Sector
@@ -768,13 +809,6 @@ def run_bot():
             if (is_b and sec_avg < -0.15) or (is_s and sec_avg > 0.15):
                 continue
             sec_bonus = 4.0 if ((is_b and sec in top_bull_secs) or (is_s and sec in top_bear_secs)) else 0.0
-
-            d5 = processed_5m.get(ft)
-            if d5 is None or d5.empty:
-                continue
-            td = d5[d5.index.date == d5.index.date[-1]]
-            if len(td) < 3:
-                continue
             if "Volume" in td.columns:
                 v12 = float(td["Volume"].tail(12).mean())
                 if v12 <= 0 or float(td["Volume"].iloc[-1]) < v12 * 1.15:
@@ -802,15 +836,13 @@ def run_bot():
             if is_10ema:
                 matched.append("🌊10EMA-Trend"); buckets.add("TREND"); bonus_prob += 7; has_bo = True
 
-            rec6 = td.tail(6)
-            if len(rec6) >= 3:
-                if (is_b and (rec6["Low"].iloc[:-1] <= rec6["VWAP"].iloc[:-1]).any()) or (is_s and (rec6["High"].iloc[:-1] >= rec6["VWAP"].iloc[:-1]).any()):
-                    matched.append("⚡VWAP-Cross"); buckets.add("TREND"); bonus_prob += 5
-
-            if is_b and (0.6 <= ((hi - ltp) / max(hi, 1.0) * 100.0) <= 3.5) and (lo <= vwap * 1.005 or lo <= ema10 * 1.005):
-                matched.append("🧲Dip-Bounce"); buckets.add("TREND"); bonus_prob += 5
-            elif is_s and (0.6 <= ((ltp - lo) / max(lo, 1.0) * 100.0) <= 3.5) and (hi >= vwap * 0.995 or hi >= ema10 * 0.995):
-                matched.append("🧲Rally-Reject"); buckets.add("TREND"); bonus_prob += 5
+            if is_clean_ign:
+                matched.append(f"🔥VWAP-Ign({ign_vol_x:.1f}x)"); buckets.add("BREAKOUT"); bonus_prob += 9; has_bo = True
+            else:
+                rec6 = td.tail(6)
+                if len(rec6) >= 3:
+                    if (is_b and (rec6["Low"].iloc[:-1] <= rec6["VWAP"].iloc[:-1]).any()) or (is_s and (rec6["High"].iloc[:-1] >= rec6["VWAP"].iloc[:-1]).any()):
+                        matched.append("⚡VWAP-Cross"); buckets.add("TREND"); bonus_prob += 5
 
             # Bucket: FLOW
             sn = sniper_map.get(ft)
