@@ -7178,8 +7178,10 @@ st.markdown("""
         z-index: 100 !important;
         width: 24px !important;
     }
-    div[data-testid="stElementContainer"]:has(.an-closed-hdr) {
-        margin-bottom: -14px !important;
+    div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .pro-mini-board) > div:hover button[title="View fullscreen"] {
+        background: rgba(22, 27, 34, 0.94) !important;
+        border: 1px solid #4b5563 !important;
+        border-radius: 4px !important;
     }
     /* Auto-Fit Height (100vh) for Both 15-inch Laptop & 22-inch Desktop */
     div[data-testid="stVerticalBlockBorderWrapper"]:has(.right-panel-marker) {
@@ -12811,58 +12813,6 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     on_change=_on_pin_checkbox_change, args=(fetch_sym, display_sym, cb_key)
                 )
 
-            _is_an_chart = (
-                str(key_suffix).startswith("alert_5m_term")
-                or str(key_suffix).startswith("ai_an_chart")
-                or str(key_suffix).startswith("leg_an_chart")
-            )
-            _an_oc = str(row.get("Alert_Outcome", "") or "").upper()
-            _an_st = str(row.get("Alert_Status", "") or "").upper()
-            _is_hit_closed = _is_an_chart and (
-                _an_oc in ("TGT", "SL") or ("TGT HIT" in _an_st) or ("SL HIT" in _an_st)
-            )
-
-            if _is_hit_closed:
-                _side_an = str(row.get("Alert_Side", "BUY") or "BUY").upper()
-                _is_buy_an = (_side_an == "BUY")
-                _ent_an = float(row.get("Alert_Entry", 0) or 0)
-                _ext_an = float(row.get("Alert_Exit", 0) or 0)
-                _now_an = float(row.get("Alert_Now", row.get("P", 0)) or row.get("P", 0))
-                _qty_an = int(row.get("Alert_Qty", 0) or 0)
-                _pnl_rs_an = float(row.get("Alert_PnL_Rs", 0.0) or 0.0)
-                _pnl_pct_an = float(row.get("Alert_PnL_Pct", 0.0) or 0.0)
-
-                _p_col_an = "#3fb950" if _pnl_rs_an >= 0 else "#f85149"
-                _p_sign_an = "+" if _pnl_rs_an > 0 else ""
-                _hit_badge = "🎯TGT" if (_an_oc == "TGT" or "TGT HIT" in _an_st) else "🛑SL"
-                _hit_bg = "rgba(46,160,67,0.22)" if "TGT" in _hit_badge else "rgba(248,81,73,0.22)"
-
-                if _is_buy_an:
-                    _lbl_in, _lbl_out = "Buy", "Sell"
-                    _post_pct = ((_now_an - _ext_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
-                    _post_amt = (_now_an - _ext_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
-                else:
-                    _lbl_in, _lbl_out = "Sell", "Buy"
-                    _post_pct = ((_ext_an - _now_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
-                    _post_amt = (_ext_an - _now_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
-
-                _ps_col_an = "#3fb950" if _post_pct >= 0 else "#f85149"
-                _ps_sign_an = "+" if _post_amt > 0 else ""
-
-                st.markdown(
-                    f"<div class='an-closed-hdr' style='padding:4px 6px 5px 6px; background:#0d1117; border-bottom:1px solid #21262d; line-height:1.25;'>"
-                    f"<div style='display:flex; justify-content:space-between; align-items:center; gap:4px; padding-left:22px;'>"
-                    f"<a href='{tv_link}' target='_blank' style='color:#fff; text-decoration:none; font-size:11.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>"
-                    f"{display_title} <span style='font-size:9px; background:{_hit_bg}; border:1px solid {_p_col_an}; color:{_p_col_an}; padding:0px 3px; border-radius:3px;'>{_hit_badge}</span></a>"
-                    f"<span style='color:{_p_col_an}; font-weight:800; font-size:10.5px; font-family:monospace; white-space:nowrap;'>"
-                    f"{_p_sign_an}₹{_pnl_rs_an:,.0f} ({_p_sign_an}{_pnl_pct_an:.1f}%)</span>"
-                    f"</div>"
-                    f"<div style='font-size:9.5px; font-family:monospace; color:#c9d1d9; margin-top:3px; padding-left:22px;'>"
-                    f"<span style='color:#ffd700;'>Now: ₹{_now_an:.1f} "
-                    f"<span style='color:{_ps_col_an}; font-weight:bold;'>({_post_pct:+.1f}%, {_ps_sign_an}₹{_post_amt:,.0f})</span></span>"
-                    f"</div></div>",
-                    unsafe_allow_html=True,
-                )
             
             df_chart = df_chart.dropna(subset=['Open', 'High', 'Low', 'Close']).copy()
             if df_chart.empty:
@@ -13034,10 +12984,21 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             x_full_range = [-0.8, float(n_bars) + _right_pad]
 
             
+            _is_an_chart = (
+                str(key_suffix).startswith("alert_5m_term")
+                or str(key_suffix).startswith("ai_an_chart")
+                or str(key_suffix).startswith("leg_an_chart")
+            )
+            _an_oc = str(row.get("Alert_Outcome", "") or "").upper()
+            _an_st = str(row.get("Alert_Status", "") or "").upper()
+            _is_hit_closed = _is_an_chart and (
+                _an_oc in ("TGT", "SL") or ("TGT HIT" in _an_st) or ("SL HIT" in _an_st)
+            )
+
             fig.update_layout(
                 autosize=True,
                 margin=dict(l=2, r=38 if show_crosshair else 12, t=2, b=16 if show_crosshair else 2),
-                height=(218 if show_vol else 182) if _is_hit_closed else (240 if show_vol else 205),
+                height=240 if show_vol else 205,
                 paper_bgcolor='#0b0e14', plot_bgcolor='#0b0e14',
                 showlegend=False, xaxis_rangeslider_visible=False,
                 hovermode='closest' if show_crosshair else False, dragmode=False,
@@ -13049,7 +13010,60 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     )
                 }
             )
-            if not _is_hit_closed:
+
+            if _is_hit_closed:
+                _side_an = str(row.get("Alert_Side", "BUY") or "BUY").upper()
+                _is_buy_an = (_side_an == "BUY")
+                _ext_an = float(row.get("Alert_Exit", 0) or 0)
+                _now_an = float(row.get("Alert_Now", row.get("P", 0)) or row.get("P", 0))
+                _qty_an = int(row.get("Alert_Qty", 0) or 0)
+                _pnl_rs_an = float(row.get("Alert_PnL_Rs", 0.0) or 0.0)
+                _pnl_pct_an = float(row.get("Alert_PnL_Pct", 0.0) or 0.0)
+
+                _p_col_an = "#3fb950" if _pnl_rs_an >= 0 else "#f85149"
+                _p_sign_an = "+" if _pnl_rs_an > 0 else ""
+                _hit_badge = "🎯TGT" if (_an_oc == "TGT" or "TGT HIT" in _an_st) else "🛑SL"
+
+                if _is_buy_an:
+                    _post_pct = ((_now_an - _ext_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
+                    _post_amt = (_now_an - _ext_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
+                else:
+                    _post_pct = ((_ext_an - _now_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
+                    _post_amt = (_ext_an - _now_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
+
+                _ps_col_an = "#3fb950" if _post_pct >= 0 else "#f85149"
+                _ps_sign_an = "+" if _post_amt > 0 else ""
+
+                _closed_left_html = (
+                    f"<a href='{tv_link}' target='_blank' style='color:#ffffff; text-decoration:none;'>"
+                    f"<b>{display_title}</b></a> "
+                    f"<span style='font-size:9.5px; color:{_p_col_an};'><b>{_hit_badge}</b></span><br>"
+                    f"<span style='font-size:10px; color:#ffd700;'>Now: ₹{_now_an:.1f} "
+                    f"<span style='color:{_ps_col_an};'>({_post_pct:+.1f}%, {_ps_sign_an}₹{_post_amt:,.0f})</span></span>"
+                )
+                _closed_right_html = (
+                    f"<span style='color:{_p_col_an};'><b>{_p_sign_an}₹{_pnl_rs_an:,.0f} ({_p_sign_an}{_pnl_pct_an:.1f}%)</b></span>"
+                )
+
+                fig.add_annotation(
+                    text=_closed_left_html, xref="paper", yref="paper",
+                    x=0, xanchor="left", xshift=28, y=0.98, yanchor="top", align="left",
+                    showarrow=False, font=dict(size=11.5, color="#ffffff"),
+                    bgcolor="rgba(0,0,0,0)", borderwidth=0
+                )
+                fig.add_annotation(
+                    text=_closed_right_html, xref="paper", yref="paper",
+                    x=1, xanchor="right", xshift=-2, y=0.98, yanchor="top", align="right",
+                    showarrow=False, font=dict(size=10, color=_p_col_an, family="monospace"),
+                    bgcolor="rgba(0,0,0,0)", borderwidth=0
+                )
+            else:
+                fig.add_annotation(
+                    text=title_html, xref="paper", yref="paper",
+                    x=0, xanchor="left", xshift=28, y=0.98, yanchor="top", align="left",
+                    showarrow=False, font=dict(size=11.5, color="#ffffff"),
+                    bgcolor="rgba(0,0,0,0)", borderwidth=0
+                )
                 fig.add_annotation(
                     text=title_html, xref="paper", yref="paper",
                     x=0, xanchor="left", xshift=28, y=0.98, yanchor="top",
