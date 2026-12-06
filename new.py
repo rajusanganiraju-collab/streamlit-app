@@ -9329,11 +9329,53 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if daily_atr_pct < 1.8:
             continue
 
-        # --- FILTER 2: ATR Fuel (<= 65% consumed) & VWAP Extension Cap (<= 1.5%) ---
+        df_5m = processed_charts.get(ft, pd.DataFrame())
+        td_5m = pd.DataFrame()
+        if df_5m is not None and not df_5m.empty and len(df_5m) >= 3:
+            _sess = (df_5m.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
+            td_5m = df_5m[_sess == _sess.iloc[-1]]
+        if td_5m.empty or len(td_5m) < 3:
+            continue
+
+        # --- CLEAN VWAP IGNITION DETECTOR (0.8%–1.8% Body + 2.5x+ Vol + Strong Close) ---
+        is_clean_ign = False
+        ign_vol_x = 0.0
+        if 'Volume' in df_5m.columns and len(df_5m) >= 8:
+            _v_base_ign = float(df_5m['Volume'].iloc[:-2].tail(20).mean())
+            if _v_base_ign > 0:
+                for _k_off in (-1, -2):
+                    _ib = td_5m.iloc[_k_off]
+                    _ip = td_5m.iloc[_k_off - 1]
+                    _io, _ih, _il, _ic = float(_ib['Open']), float(_ib['High']), float(_ib['Low']), float(_ib['Close'])
+                    _iv = float(_ib['Volume'])
+                    _ivw = float(_ib['VWAP']) if ('VWAP' in td_5m.columns and pd.notna(_ib['VWAP'])) else vwap
+                    _irng = max(_ih - _il, 0.001)
+                    if _iv < (_v_base_ign * 2.5) or ((_irng / max(_io, 1.0)) * 100.0) > 2.3:
+                        continue
+                    if is_b:
+                        _b_pct = ((_ic - _io) / max(_io, 1.0)) * 100.0
+                        _c_pos = (_ic - _il) / _irng
+                        _from_vw = (_il <= _ivw * 1.004) or (_io <= _ivw * 1.004) or (float(_ip['Low']) <= _ivw * 1.004)
+                        if (0.8 <= _b_pct <= 1.8) and (_c_pos >= 0.75) and (_ic > _ivw) and _from_vw and (ltp >= _ic * 0.996):
+                            is_clean_ign = True
+                            ign_vol_x = round(_iv / _v_base_ign, 1)
+                            break
+                    else:
+                        _b_pct = ((_io - _ic) / max(_io, 1.0)) * 100.0
+                        _c_pos = (_ih - _ic) / _irng
+                        _from_vw = (_ih >= _ivw * 0.996) or (_io >= _ivw * 0.996) or (float(_ip['High']) >= _ivw * 0.996)
+                        if (0.8 <= _b_pct <= 1.8) and (_c_pos >= 0.75) and (_ic < _ivw) and _from_vw and (ltp <= _ic * 1.004):
+                            is_clean_ign = True
+                            ign_vol_x = round(_iv / _v_base_ign, 1)
+                            break
+
+        # --- FILTER 2: ATR Fuel & VWAP Extension Cap (Clean VWAP Ignition gets 75% / 2.0% room) ---
         day_move_rs = max(hi - lo, abs(ltp - op))
         atr_used_pct = (day_move_rs / max(daily_atr, 0.01)) * 100.0
         vwap_dist_pct = (abs(ltp - vwap) / max(vwap, 1.0)) * 100.0
-        if atr_used_pct > 65.0 or vwap_dist_pct > 1.5:
+        _max_atr_cap = 75.0 if is_clean_ign else 65.0
+        _max_vwap_cap = 2.0 if is_clean_ign else 1.5
+        if atr_used_pct > _max_atr_cap or vwap_dist_pct > _max_vwap_cap:
             continue
 
         # --- FILTER 3B: Sector Alignment + Max 1 Stock Per Sector ---
@@ -9346,14 +9388,6 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if is_s and sec_avg > 0.15:
             continue
         sec_bonus = 4.0 if ((is_b and stock_sec in _top_bull_secs) or (is_s and stock_sec in _top_bear_secs)) else 0.0
-
-        df_5m = processed_charts.get(ft, pd.DataFrame())
-        td_5m = pd.DataFrame()
-        if df_5m is not None and not df_5m.empty and len(df_5m) >= 3:
-            _sess = (df_5m.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
-            td_5m = df_5m[_sess == _sess.iloc[-1]]
-        if td_5m.empty or len(td_5m) < 3:
-            continue
 
         if 'Volume' in td_5m.columns:
             _v_avg12 = float(td_5m['Volume'].tail(12).mean())
@@ -9417,14 +9451,25 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             bonus_prob += 7
             has_pullback = True
 
-        # 4. VWAP Cross [Bucket: TREND]
-        rec6 = td_5m.tail(6)
-        if len(rec6) >= 3 and 'VWAP' in rec6.columns:
-            if is_b and (rec6['Low'].iloc[:-1] <= rec6['VWAP'].iloc[:-1]).any():
-                matched_strats.append("⚡VWAP-Cross")
-                matched_buckets.add("TREND")
-                bonus_prob += 5
-                has_pullback = True
+        # 4. Clean VWAP Ignition (0.8%–1.8% + 2.5x Vol) OR Standard VWAP Cross
+        if is_clean_ign:
+            matched_strats.append(f"🔥VWAP-Ign({ign_vol_x:.1f}x)")
+            matched_buckets.add("BREAKOUT")
+            bonus_prob += 9
+            has_breakout = True
+        else:
+            rec6 = td_5m.tail(6)
+            if len(rec6) >= 3 and 'VWAP' in rec6.columns:
+                if is_b and (rec6['Low'].iloc[:-1] <= rec6['VWAP'].iloc[:-1]).any():
+                    matched_strats.append("⚡VWAP-Cross")
+                    matched_buckets.add("TREND")
+                    bonus_prob += 5
+                    has_pullback = True
+                elif is_s and (rec6['High'].iloc[:-1] >= rec6['VWAP'].iloc[:-1]).any():
+                    matched_strats.append("⚡VWAP-Cross")
+                    matched_buckets.add("TREND")
+                    bonus_prob += 5
+                    has_pullback = True
             elif is_s and (rec6['High'].iloc[:-1] >= rec6['VWAP'].iloc[:-1]).any():
                 matched_strats.append("⚡VWAP-Cross")
                 matched_buckets.add("TREND")
