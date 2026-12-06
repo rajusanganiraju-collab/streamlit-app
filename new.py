@@ -6669,7 +6669,7 @@ def _fetch_closed_trades_chart_data(syms_tuple):
     return out
 
 
-def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_date_str, pnl_rs, pnl_pct):
+def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_date_str, pnl_rs, pnl_pct, qty=1):
     """Hover popup kosam Buy/Sell price lines & date markers tho Daily Candlestick SVG build chestundi."""
     safe_sym = _html.escape(sym)
     p_col = "#3fb950" if pnl_rs >= 0 else "#f85149"
@@ -6791,7 +6791,9 @@ def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_d
     elems.append(f"<text x='{W - 58}' y='{H_svg - 3}' fill='#8b949e' font-size='8.5' font-family='monospace' text-anchor='end'>{dt_end}</text>")
 
     post_sell_pct = ((cur_ltp - sell_p) / sell_p * 100.0) if sell_p > 0 else 0.0
+    post_sell_amt = (cur_ltp - sell_p) * qty if (sell_p > 0 and qty > 0) else 0.0
     ps_col = "#3fb950" if post_sell_pct >= 0 else "#f85149"
+    ps_amt_sign = "+" if post_sell_amt > 0 else ""
 
     return (
         f"<div class='ct-mini-card'>"
@@ -6803,7 +6805,8 @@ def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_d
         f"<div class='ct-mini-sub'>"
         f"<span style='color:#38bdf8;'>Buy: ₹{buy_p:.1f}</span> &nbsp;→&nbsp; "
         f"<span style='color:{p_col};'>Sell: ₹{sell_p:.1f}</span> &nbsp;|&nbsp; "
-        f"<span style='color:#ffd700;'>Now: ₹{cur_ltp:.1f} <span style='color:{ps_col};'>({post_sell_pct:+.1f}%)</span></span>"
+        f"<span style='color:#ffd700;'>Now: ₹{cur_ltp:.1f} "
+        f"<span style='color:{ps_col};font-weight:bold;'>({post_sell_pct:+.1f}%, {ps_amt_sign}₹{post_sell_amt:,.0f})</span></span>"
         f"</div>"
         f"<svg width='100%' height='{H_svg}' viewBox='0 0 {W} {H_svg}' preserveAspectRatio='none' "
         f"style='background:#0b0e14;display:block;border-radius:4px;border:1px solid #21262d;'>"
@@ -6957,7 +6960,7 @@ def render_closed_trades_table(df_closed):
             pop_pos_cls = "ct-pop-mid"
 
         mini_svg = _build_closed_trade_hover_svg(
-            sym, chart_map.get(sym), buy_p, sell_p, buy_date_val, sell_date_val, pnl_rs, pnl_pct
+            sym, chart_map.get(sym), buy_p, sell_p, buy_date_val, sell_date_val, pnl_rs, pnl_pct, qty
         )
 
         html += (
