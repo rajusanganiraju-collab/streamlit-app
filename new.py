@@ -6962,6 +6962,17 @@ def render_closed_trades_table(df_closed):
         mini_svg = _build_closed_trade_hover_svg(
             sym, chart_map.get(sym), buy_p, sell_p, buy_date_val, sell_date_val, pnl_rs, pnl_pct, qty
         )
+        _oc_5m = str(pk.get("outcome_code", "")).upper()
+                _st_5m = str(pk.get("status", "")).upper()
+                _is_tgt_5m = (_oc_5m == "TGT") or ("TGT HIT" in _st_5m)
+                _is_sl_5m = (_oc_5m == "SL") or ("SL HIT" in _st_5m)
+                _now_5m = float(lu_all.get(sym, {}).get("P", day_cl) or day_cl) if _cur_dt == today_str else day_cl
+                base_r["Alert_Outcome"] = "TGT" if _is_tgt_5m else ("SL" if _is_sl_5m else _oc_5m)
+                base_r["Alert_Exit"] = float(pk.get("tg", 0) or 0) if _is_tgt_5m else (float(pk.get("sl", 0) or 0) if _is_sl_5m else day_cl)
+                base_r["Alert_Now"] = _now_5m
+                base_r["Alert_Qty"] = int(pk.get("_qty", 0) or 0)
+                base_r["Alert_PnL_Rs"] = float(pk.get("_pnl_rs", 0.0) or 0.0)
+                base_r["Alert_PnL_Pct"] = float(pk.get("_pnl_pct", 0.0) or 0.0)
 
         html += (
             f'<tr class="{bg_class}">'
@@ -7177,6 +7188,9 @@ st.markdown("""
         left: 6px !important;
         z-index: 100 !important;
         width: 24px !important;
+    }
+    div[data-testid="stElementContainer"]:has(.an-closed-hdr) {
+        margin-bottom: -14px !important;
     }
     /* Auto-Fit Height (100vh) for Both 15-inch Laptop & 22-inch Desktop */
     div[data-testid="stVerticalBlockBorderWrapper"]:has(.right-panel-marker) {
@@ -10911,6 +10925,17 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
                 base_r["Alert_SL"] = float(r.get("SL", 0) or 0)
                 base_r["Alert_TGT"] = float(r.get("Target", 0) or 0)
                 base_r["Alert_Status"] = str(r.get("Status", "")).strip()
+                _oc_ai = str(r.get("Outcome", "")).upper()
+                _st_ai = str(r.get("Status", "")).upper()
+                _is_tgt_ai = (_oc_ai == "TGT") or ("TGT HIT" in _st_ai)
+                _is_sl_ai = (_oc_ai == "SL") or ("SL HIT" in _st_ai)
+                _now_ai = float(lu_all.get(sym, {}).get("P", day_cl) or day_cl) if _cur_dt == now_ist().strftime("%Y-%m-%d") else day_cl
+                base_r["Alert_Outcome"] = "TGT" if _is_tgt_ai else ("SL" if _is_sl_ai else _oc_ai)
+                base_r["Alert_Exit"] = float(r.get("Target", 0) or 0) if _is_tgt_ai else (float(r.get("SL", 0) or 0) if _is_sl_ai else float(r.get("Exit_Price", day_cl) or day_cl))
+                base_r["Alert_Now"] = _now_ai
+                base_r["Alert_Qty"] = int(r.get("_qty", 0) or 0)
+                base_r["Alert_PnL_Rs"] = float(r.get("_net", 0.0) or 0.0)
+                base_r["Alert_PnL_Pct"] = float(r.get("PnL_Pct", 0.0) or 0.0)
 
                 if r["Side"] == "BUY":
                     buy_chart_rows.append(base_r)
@@ -11800,6 +11825,18 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
             br["Alert_SL"] = r["SL"]
             br["Alert_TGT"] = r["Target"]
             br["Alert_Status"] = r["Status"]
+            _oc_lg = str(r.get("Outcome", "")).upper()
+            _st_lg = str(r.get("Status", "")).upper()
+            _is_tgt_lg = (_oc_lg == "TGT") or ("TGT HIT" in _st_lg)
+            _is_sl_lg = (_oc_lg == "SL") or ("SL HIT" in _st_lg)
+            _cur_daily_cl = float(daily_100[ft]["Close"].iloc[-1])
+            _now_lg = float(lu_all.get(sym, {}).get("P", _cur_daily_cl) or _cur_daily_cl)
+            br["Alert_Outcome"] = "TGT" if _is_tgt_lg else ("SL" if _is_sl_lg else _oc_lg)
+            br["Alert_Exit"] = float(r.get("Target", 0) or 0) if _is_tgt_lg else (float(r.get("SL", 0) or 0) if _is_sl_lg else _now_lg)
+            br["Alert_Now"] = _now_lg
+            br["Alert_Qty"] = int(r.get("_qty", 0) or 0)
+            br["Alert_PnL_Rs"] = float(r.get("_net", 0.0) or 0.0)
+            br["Alert_PnL_Pct"] = float(r.get("PnL_Pct", 0.0) or 0.0)
             (buy_rows if r["Side"] == "BUY" else sell_rows).append(br)
 
         if buy_rows:
@@ -12640,7 +12677,61 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     "pin", value=is_pinned, key=cb_key, label_visibility="collapsed",
                     on_change=_on_pin_checkbox_change, args=(fetch_sym, display_sym, cb_key)
                 )
+                _is_an_chart = (
+                str(key_suffix).startswith("alert_5m_term")
+                or str(key_suffix).startswith("ai_an_chart")
+                or str(key_suffix).startswith("leg_an_chart")
+            )
+            _an_oc = str(row.get("Alert_Outcome", "") or "").upper()
+            _an_st = str(row.get("Alert_Status", "") or "").upper()
+            _is_hit_closed = _is_an_chart and (
+                _an_oc in ("TGT", "SL") or ("TGT HIT" in _an_st) or ("SL HIT" in _an_st)
+            )
 
+            if _is_hit_closed:
+                _side_an = str(row.get("Alert_Side", "BUY") or "BUY").upper()
+                _is_buy_an = (_side_an == "BUY")
+                _ent_an = float(row.get("Alert_Entry", 0) or 0)
+                _ext_an = float(row.get("Alert_Exit", 0) or 0)
+                _now_an = float(row.get("Alert_Now", row.get("P", 0)) or row.get("P", 0))
+                _qty_an = int(row.get("Alert_Qty", 0) or 0)
+                _pnl_rs_an = float(row.get("Alert_PnL_Rs", 0.0) or 0.0)
+                _pnl_pct_an = float(row.get("Alert_PnL_Pct", 0.0) or 0.0)
+
+                _p_col_an = "#3fb950" if _pnl_rs_an >= 0 else "#f85149"
+                _p_sign_an = "+" if _pnl_rs_an > 0 else ""
+                _hit_badge = "🎯TGT" if (_an_oc == "TGT" or "TGT HIT" in _an_st) else "🛑SL"
+                _hit_bg = "rgba(46,160,67,0.22)" if "TGT" in _hit_badge else "rgba(248,81,73,0.22)"
+
+                if _is_buy_an:
+                    _lbl_in, _lbl_out = "Buy", "Sell"
+                    _post_pct = ((_now_an - _ext_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
+                    _post_amt = (_now_an - _ext_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
+                else:
+                    _lbl_in, _lbl_out = "Sell", "Buy"
+                    _post_pct = ((_ext_an - _now_an) / _ext_an * 100.0) if _ext_an > 0 else 0.0
+                    _post_amt = (_ext_an - _now_an) * _qty_an if (_ext_an > 0 and _qty_an > 0) else 0.0
+
+                _ps_col_an = "#3fb950" if _post_pct >= 0 else "#f85149"
+                _ps_sign_an = "+" if _post_amt > 0 else ""
+
+                st.markdown(
+                    f"<div class='an-closed-hdr' style='padding:4px 6px 5px 6px; background:#0d1117; border-bottom:1px solid #21262d; line-height:1.25;'>"
+                    f"<div style='display:flex; justify-content:space-between; align-items:center; gap:4px; padding-left:22px;'>"
+                    f"<a href='{tv_link}' target='_blank' style='color:#fff; text-decoration:none; font-size:11.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>"
+                    f"{display_title} <span style='font-size:9px; background:{_hit_bg}; border:1px solid {_p_col_an}; color:{_p_col_an}; padding:0px 3px; border-radius:3px;'>{_hit_badge}</span></a>"
+                    f"<span style='color:{_p_col_an}; font-weight:800; font-size:10.5px; font-family:monospace; white-space:nowrap;'>"
+                    f"{_p_sign_an}₹{_pnl_rs_an:,.0f} ({_p_sign_an}{_pnl_pct_an:.1f}%)</span>"
+                    f"</div>"
+                    f"<div style='font-size:9.5px; font-family:monospace; color:#c9d1d9; margin-top:3px;'>"
+                    f"<span style='color:#38bdf8;'>{_lbl_in}: ₹{_ent_an:.1f}</span> → "
+                    f"<span style='color:{_p_col_an};'>{_lbl_out}: ₹{_ext_an:.1f}</span><br>"
+                    f"<span style='color:#ffd700;'>Now: ₹{_now_an:.1f} "
+                    f"<span style='color:{_ps_col_an}; font-weight:bold;'>({_post_pct:+.1f}%, {_ps_sign_an}₹{_post_amt:,.0f})</span></span>"
+                    f"</div></div>",
+                    unsafe_allow_html=True,
+                )
+            
             df_chart = df_chart.dropna(subset=['Open', 'High', 'Low', 'Close']).copy()
             if df_chart.empty:
                 return
@@ -12814,7 +12905,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
             fig.update_layout(
                 autosize=True,
                 margin=dict(l=2, r=38 if show_crosshair else 12, t=2, b=16 if show_crosshair else 2),
-                height=240 if show_vol else 205,
+                height=(205 if show_vol else 168) if _is_hit_closed else (240 if show_vol else 205),
                 paper_bgcolor='#0b0e14', plot_bgcolor='#0b0e14',
                 showlegend=False, xaxis_rangeslider_visible=False,
                 hovermode='closest' if show_crosshair else False, dragmode=False,
@@ -12826,12 +12917,13 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     )
                 }
             )
-            fig.add_annotation(
-                text=title_html, xref="paper", yref="paper",
-                x=0, xanchor="left", xshift=28, y=0.98, yanchor="top",
-                showarrow=False, font=dict(size=11.5, color="#ffffff"),
-                bgcolor="rgba(0,0,0,0)", borderwidth=0
-            )
+            if not _is_hit_closed:
+                fig.add_annotation(
+                    text=title_html, xref="paper", yref="paper",
+                    x=0, xanchor="left", xshift=28, y=0.98, yanchor="top",
+                    showarrow=False, font=dict(size=11.5, color="#ffffff"),
+                    bgcolor="rgba(0,0,0,0)", borderwidth=0
+                )
 
             # 🔥 MINI-CHART ENTRY, STOP LOSS, TAKE PROFIT & VERTICAL LINE (AI Predictions Style)
             _is_locked_mc = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart") or str(key_suffix).startswith("leg_an_chart")
