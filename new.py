@@ -9552,8 +9552,6 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
                 base_r["Alert_PnL_Pct"] = float(pk.get("_pnl_pct", 0.0) or 0.0)
 
                 if side_u == "BUY":
-
-                if side_u == "BUY":
                     buy_rows.append(base_r)
                 else:
                     sell_rows.append(base_r)
