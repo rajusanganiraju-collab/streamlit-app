@@ -3424,12 +3424,20 @@ def _is_most_important_catalyst(cat_tag, title_en="", vol_x=1.0, day_c=0.0, age_
 
 _JUNK_NEWS_WORDS = (
     "stocks to watch", "stocks in news", "live updates", "live blog",
-    "share price live", "stock market live", "check details", "know why",
-    "here's why", "here is why", "top gainers", "top losers", "market wrap",
-    "closing bell", "opening bell", "buy or sell", "stocks to buy",
-    "buzzing stocks", "trade setup", "what should investors do",
-    "share price today", "stock split history", "dividend history",
-    "how to trade", "picks for today", "intraday picks",
+    "share price live", "share price - live", "stock price live", "stock market live",
+    "check details", "know why", "here's why", "here is why", "here's what",
+    "top gainers", "top losers", "market wrap", "closing bell", "opening bell",
+    "buy or sell", "stocks to buy", "should you buy", "buzzing stocks",
+    "trade setup", "what should investors do", "share price today",
+    "stock split history", "dividend history", "how to trade", "picks for today",
+    "intraday picks", "key metrics", "valuation and sector", "all you need to know",
+    "things to know", "stock in focus", "stocks to track", "multibagger",
+    "physical share", "re-lodgement", "relodgement", "postal ballot",
+    "trading window", "board meeting intimation", "analyst meet", "investor meet",
+    "schedule of analyst", "duplicate share", "loss of share", "compliance certificate",
+    "reconciliation of share", "newspaper publication", "voting results", "agm notice",
+    "egm notice", "scrutinizer", "intimation under regulation", "change in rta",
+    "corporate presentation", "transcript of earnings", "audio recording"
 )
 
 
@@ -3437,9 +3445,13 @@ def _clean_en_headline(title_str):
     t = str(title_str or "").strip()
     if " - " in t:
         parts = t.split(" - ")
-        if len(parts[-1]) < 40:
+        if len(parts[-1]) < 42:
             t = " - ".join(parts[:-1]).strip()
-    return t
+    if " | " in t:
+        parts = t.split(" | ")
+        if len(parts[-1]) < 32:
+            t = " | ".join(parts[:-1]).strip()
+    return t.strip()
 
 
 def _strip_html_tags(raw_html, main_title=""):
@@ -3452,19 +3464,23 @@ def _strip_html_tags(raw_html, main_title=""):
     for seg in txt.split("|"):
         s = _clean_en_headline(seg.strip())
         s_low = s.lower()
-        if len(s) >= 20 and not s_low.startswith("view full"):
+        if len(s) >= 22 and not s_low.startswith("view full"):
             if main_low and (main_low in s_low or s_low[:35] in main_low):
                 continue
             if not _is_clear_factual_news(s):
                 continue
             if s not in parts:
                 parts.append(s)
-    return " • ".join(parts[:3])
+    return " • ".join(parts[:2])
 
 
 def _is_clear_factual_news(title_str):
-    t_low = str(title_str or "").lower()
-    if len(t_low) < 18:
+    t_clean = str(title_str or "").strip()
+    t_low = t_clean.lower()
+    if len(t_clean) < 22:
+        return False
+    # Sagam lo cut ayina headlines (..., …, -, :) skip
+    if t_clean.endswith(("...", "…", "-", ":", "–", "—")):
         return False
     if any(jw in t_low for jw in _JUNK_NEWS_WORDS):
         return False
@@ -4497,11 +4513,93 @@ def render_news_catalyst_banner(feed_records, banner_title=None):
     )
 
 
+_VV_IMP_RULES = [
+    ("🏛️ RBI / Repo Rate", ("repo rate", "rbi policy", "rbi mpc", "monetary policy", "rbi governor", "crr cut", "crr hike", "rbi rate", "rbi cuts", "rbi hikes", "rbi keeps")),
+    ("📜 Union Budget / Tax", ("union budget", "budget 202", "finance minister", "nirmala sitharaman", "stt hike", "ltcg", "stcg", "capital gains tax", "income tax slab", "gst council", "fiscal deficit")),
+    ("⚔️ War / Geopolitical", ("war ", "airstrike", "missile", "ceasefire", "iran attack", "israel strikes", "middle east conflict", "strait of hormuz", "nuclear", "military strike", "border tension", "sanctions on")),
+    ("🇺🇸 US Fed / Global Shock", ("us fed", "federal reserve", "fomc", "jerome powell", "fed rate cut", "fed rate hike", "us recession", "dow plunges", "nasdaq plunges", "wall street crash", "reciprocal tariff", "trump tariff")),
+    ("🛢️ Crude / Rupee Shock", ("brent crude surges", "brent crude plunges", "crude crosses", "oil jumps", "oil crashes", "opec cuts", "rupee hits record low", "rupee crashes")),
+    ("⚖️ SEBI / Macro Shock", ("sebi tightens", "sebi bans", "sebi f&o", "india gdp", "india cpi", "retail inflation", "fii outflow", "fii selling", "circuit breaker", "market crash", "sensex crashes", "nifty crashes")),
+]
+
+
+def _detect_vv_imp_category(title_en):
+    t_low = f" {str(title_en or '').lower()} "
+    for cat_lbl, kw_list in _VV_IMP_RULES:
+        if any(k in t_low for k in kw_list):
+            return True, cat_lbl
+    return False, ""
+
+
+def _default_market_impact_te(item):
+    bias = int(item.get("bias", 0))
+    cat = str(item.get("vv_cat") or item.get("tag") or "")
+    t_low = str(item.get("title_en", "")).lower()
+    if "rbi" in t_low or "repo" in t_low:
+        return "🏦 బ్యాంకింగ్ (BankNifty), NBFC & రియల్టీ స్టాక్స్‌పై నేరుగా ప్రభావం ఉంటుంది."
+    if "war" in t_low or "missile" in t_low or "iran" in t_low or "israel" in t_low:
+        return "🛡️ డిఫెన్స్ (HAL, BEL) & ఆయిల్ అప్‌స్ట్రీమ్ స్టాక్స్‌కు మద్దతు; ఏవియేషన్, పెయింట్స్ & మార్కెట్ సెంటిమెంట్‌పై ఒత్తిడి."
+    if "crude" in t_low or "oil" in t_low or "opec" in t_low:
+        return "🛢️ క్రూడ్ పెరిగితే ONGC/OIL కి లాభం — పెయింట్స్, టైర్లు, OMC & INDIGO పై ఒత్తిడి (పడితే రివర్స్)."
+    if "fed" in t_low or "tariff" in t_low or "trump" in t_low:
+        return "💻 ఐటీ (TCS, INFY), ఫార్మా ఎగుమతిదారులు & FII ఫ్లోస్‌పై తక్షణ ప్రభావం."
+    if "budget" in t_low or "tax" in t_low or "sebi" in t_low:
+        return "📊 బ్రోకింగ్, క్యాపిటల్ మార్కెట్స్ & ఇన్‌ఫ్రా/PSU సెక్టార్లలో భారీ వోలటిలిటీ ఉండే అవకాశం."
+    if bias > 0:
+        return f"🟢 పాజిటివ్ సంకేతం ({cat}) — సంబంధిత స్టాక్/సెక్టార్‌లో బయింగ్ ఆసక్తి పెరగొచ్చు."
+    if bias < 0:
+        return f"🔴 నెగటివ్ సంకేతం ({cat}) — సంబంధిత స్టాక్/సెక్టార్‌లో సెల్లింగ్ ప్రెషర్ వచ్చే అవకాశం."
+    return "⚖️ మార్కెట్ సెంటిమెంట్‌పై గమనించాల్సిన ముఖ్య అప్‌డేట్."
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _gemini_polish_news_batch(items_tuple):
+    """Raw RSS headlines + snippets ni complete, clear Telugu lo (ticker + detail + market impact) rewrite chestundi (10m cache)."""
+    if not items_tuple:
+        return {}
+    lines = []
+    for idx, (stk, title_en, extra_en, is_vv) in enumerate(items_tuple[:22]):
+        extra_part = f" | Details: {extra_en[:160]}" if extra_en else ""
+        lines.append(f"{idx}. [{stk}] {title_en}{extra_part}")
+
+    prompt = (
+        "You are a senior Indian Stock Market (NSE) Telugu financial news editor.\n"
+        "Convert each English news item below into clear, COMPLETE, natural Telugu with zero half-sentences.\n"
+        "Drop meaningless clickbait, generic share-price pages, or minor admin filings (physical share transfer, postal ballot, board meeting notice) by setting \"keep\": false.\n"
+        "Return ONLY a valid JSON array of objects with these exact keys:\n"
+        '- "idx": integer index\n'
+        '- "keep": boolean (true only if meaningful actionable stock/market news)\n'
+        '- "vv_imp": boolean (true ONLY for high-impact Indian market movers: RBI/Repo Rate, Union Budget/Tax, War/Geopolitical crisis, US Fed/Tariffs, Crude Oil/Rupee shock, SEBI major rule, India GDP/Inflation, or huge market crash/rally)\n'
+        '- "ticker_te": 1 complete crisp Telugu sentence (max 110 chars, must clearly state WHAT happened & numbers if any — never end with "...")\n'
+        '- "detail_te": 2-3 clear sentences in Telugu explaining the full news clearly for an Indian trader\n'
+        '- "impact_te": 1 crisp Telugu sentence on Indian market / Nifty / sector / stock impact (Bullish or Bearish)\n\n'
+        "News items:\n" + "\n".join(lines)
+    )
+    ok, res = _call_gemini_api(prompt, json_mode=True)
+    if not ok or not res:
+        return {}
+    try:
+        clean_res = res.strip()
+        if clean_res.startswith("```"):
+            clean_res = _re.sub(r"^```(?:json)?\s*|\s*```$", "", clean_res, flags=_re.S).strip()
+        arr = json.loads(clean_res)
+        if isinstance(arr, list):
+            return {int(x["idx"]): x for x in arr if isinstance(x, dict) and "idx" in x}
+    except Exception:
+        pass
+    return {}
+
+
 @st.cache_data(ttl=240, show_spinner=False)
 def _fetch_market_news_raw():
-    """Fetches High-Impact Corporate Q-Results/Orders, Indian Macro & Global Macro News across Full 24 Hours"""
+    """Fetches Complete High-Impact Corporate, Indian Macro, Global & V.V. Important News across 24h"""
     now_utc = datetime.now(ZoneInfo("UTC"))
     queries = {
+        "vv_imp": (
+            '("RBI" OR "repo rate" OR "Union Budget" OR "war" OR "missile" OR "airstrike"'
+            ' OR "US Fed" OR "Federal Reserve" OR "Trump tariff" OR "Brent crude"'
+            ' OR "SEBI" OR "India GDP" OR "India inflation") India OR market when:1d'
+        ),
         "india": (
             '("RBI" OR "SEBI" OR "FII" OR "inflation" OR "GDP" OR "GST collection"'
             ' OR "repo rate" OR "Nifty" OR "Sensex" OR "fiscal deficit") when:1d'
@@ -4511,21 +4609,20 @@ def _fetch_market_news_raw():
             ' OR "Brent crude" OR "OPEC" OR "US inflation" OR "tariff" OR "bond yield") when:1d'
         ),
         "stocks": (
-            '("net profit" OR "Q1" OR "Q2" OR "Q3" OR "Q4" OR "bagged order"'
-            ' OR "order win" OR "USFDA" OR "acquires" OR "dividend" OR "beats estimates") NSE when:1d'
+            '("net profit rises" OR "profit jumps" OR "profit falls" OR "net loss"'
+            ' OR "bagged order" OR "wins order" OR "order win" OR "USFDA" OR "acquires"'
+            ' OR "dividend" OR "buyback" OR "beats estimates" OR "misses estimates") NSE when:1d'
         ),
     }
-    out = {"india": [], "global": [], "stocks": []}
+    out = {"india": [], "global": [], "stocks": [], "vv_imp": []}
 
-    def _pull_rss(key, q_str, limit_n=15):
+    def _pull_rss(key, q_str, limit_n=14):
         items_by_key = {}
-        is_macro_feed = key in ("india", "global")
+        is_macro_feed = key in ("india", "global", "vv_imp")
         try:
             q = urllib.parse.quote(q_str)
-            url = (
-                f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
-            )
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4.0)
+            url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){q}&hl=en-IN&gl=IN&ceid=IN:en"
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4.5)
             if r.status_code == 200 and r.content:
                 root = ET.fromstring(r.content)
                 for it in root.findall("./channel/item"):
@@ -4536,17 +4633,20 @@ def _fetch_market_news_raw():
 
                     tag, bias = _classify_headline(clean_t, is_macro=is_macro_feed)
                     stk_sym, is_nse = _extract_stock_from_headline(clean_t)
+                    is_vv, vv_cat = _detect_vv_imp_category(clean_t)
 
+                    if key == "vv_imp" and not is_vv:
+                        continue
                     if key == "stocks" and (not is_nse or bias == 0):
                         continue
                     if key == "india" and not is_nse:
                         stk_sym = "🇮🇳 INDIA MKT"
                     elif key == "global" and not is_nse:
                         stk_sym = "🌍 GLOBAL"
+                    elif key == "vv_imp" and not is_nse:
+                        stk_sym = vv_cat or "🚨 BREAKING"
 
-                    desc_clean = _strip_html_tags(
-                        it.findtext("description") or "", clean_t
-                    )
+                    desc_clean = _strip_html_tags(it.findtext("description") or "", clean_t)
                     link = (it.findtext("link") or "").strip()
                     pub_s = (it.findtext("pubDate") or "").strip()
                     age_h = 4.0
@@ -4555,35 +4655,23 @@ def _fetch_market_news_raw():
                             dt_p = parsedate_to_datetime(pub_s)
                             if dt_p.tzinfo is None:
                                 dt_p = dt_p.replace(tzinfo=ZoneInfo("UTC"))
-                            age_h = max(
-                                0.1,
-                                (now_utc - dt_p.astimezone(ZoneInfo("UTC"))).total_seconds()
-                                / 3600.0,
-                            )
+                            age_h = max(0.1, (now_utc - dt_p.astimezone(ZoneInfo("UTC"))).total_seconds() / 3600.0)
                         except Exception:
                             age_h = 4.0
 
                     if age_h <= 24.0:
-                        is_imp_m = _is_most_important_catalyst(
+                        is_imp_m = is_vv or _is_most_important_catalyst(
                             tag, clean_t, vol_x=2.5, day_c=2.5, age_h=age_h, is_macro=is_macro_feed
                         )
                         dedup_k = (
                             stk_sym
-                            if (
-                                is_nse
-                                or stk_sym not in ("NSE CORP", "🇮🇳 INDIA MKT", "🌍 GLOBAL")
-                            )
-                            else clean_t[:35].lower()
+                            if (key == "stocks" and is_nse)
+                            else clean_t[:38].lower()
                         )
                         if dedup_k in items_by_key:
                             existing = items_by_key[dedup_k]
                             if age_h < existing["age_h"]:
                                 existing["age_h"] = round(age_h, 1)
-                            if (
-                                clean_t.lower()[:30] not in existing["title_en"].lower()
-                                and clean_t not in existing["extra_en"]
-                            ):
-                                existing["extra_en"].append(clean_t)
                             continue
 
                         extra_pts = []
@@ -4597,22 +4685,25 @@ def _fetch_market_news_raw():
                             "is_nse": is_nse,
                             "title_en": clean_t,
                             "extra_en": extra_pts[:2],
+                            "details_en_str": ". ".join(extra_pts[:2]),
                             "link": link,
                             "age_h": round(age_h, 1),
-                            "tag": tag,
+                            "tag": vv_cat if is_vv else tag,
                             "bias": bias,
                             "is_imp": is_imp_m,
+                            "vv_imp": is_vv,
+                            "vv_cat": vv_cat,
                         }
                         if len(items_by_key) >= limit_n:
                             break
         except Exception:
             pass
         items_list = list(items_by_key.values())
-        items_list.sort(key=lambda x: (0 if x.get("is_imp") else 1, x["age_h"]))
+        items_list.sort(key=lambda x: (0 if x.get("vv_imp") else (1 if x.get("is_imp") else 2), x["age_h"]))
         return key, items_list
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-        futs = [ex.submit(_pull_rss, k, q, 15) for k, q in queries.items()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        futs = [ex.submit(_pull_rss, k, q, 14) for k, q in queries.items()]
         for f in concurrent.futures.as_completed(futs):
             try:
                 k, lst = f.result()
@@ -4620,80 +4711,343 @@ def _fetch_market_news_raw():
             except Exception:
                 pass
 
-    all_en = []
-    for k in ("india", "global", "stocks"):
-        for it in out[k]:
-            all_en.append(it["title_en"])
-            if it.get("extra_en"):
-                it["details_en_str"] = ". ".join(it["extra_en"])
-                all_en.append(it["details_en_str"])
-            else:
-                it["details_en_str"] = ""
+    # Polish Top Priority items via Gemini for complete, crisp Telugu (no half-sentences)
+    polish_pool = []
+    seen_en = set()
+    for k in ("vv_imp", "stocks", "india", "global"):
+        cap_k = 8 if k in ("vv_imp", "stocks") else 6
+        for it in out[k][:cap_k]:
+            ek = it["title_en"][:45].lower()
+            if ek not in seen_en:
+                seen_en.add(ek)
+                polish_pool.append(it)
 
-    te_dict = _translate_batch_to_telugu(all_en)
-    for k in ("india", "global", "stocks"):
+    ai_tuple = tuple(
+        (it["stock"], it["title_en"], it.get("details_en_str", ""), bool(it.get("vv_imp")))
+        for it in polish_pool[:22]
+    )
+    ai_map = _gemini_polish_news_batch(ai_tuple)
+    ai_by_en = {}
+    for idx_p, it in enumerate(polish_pool[:22]):
+        if idx_p in ai_map:
+            ai_by_en[it["title_en"]] = ai_map[idx_p]
+
+    # Fallback translation only for items not covered by Gemini
+    fallback_en = []
+    for k in ("vv_imp", "india", "global", "stocks"):
         for it in out[k]:
-            it["title"] = te_dict.get(it["title_en"], it["title_en"])
-            it["details_te"] = (
-                te_dict.get(it["details_en_str"], "")
-                if it.get("details_en_str")
-                else ""
-            )
+            if it["title_en"] not in ai_by_en:
+                fallback_en.append(it["title_en"])
+                if it.get("details_en_str"):
+                    fallback_en.append(it["details_en_str"])
+    te_dict = _translate_batch_to_telugu(fallback_en) if fallback_en else {}
+
+    for k in ("vv_imp", "india", "global", "stocks"):
+        cleaned_list = []
+        for it in out[k]:
+            ai_obj = ai_by_en.get(it["title_en"])
+            if ai_obj is not None:
+                if ai_obj.get("keep") is False:
+                    continue
+                t_te = str(ai_obj.get("ticker_te") or "").strip()
+                d_te = str(ai_obj.get("detail_te") or "").strip()
+                imp_te = str(ai_obj.get("impact_te") or "").strip()
+                if ai_obj.get("vv_imp") is True:
+                    it["vv_imp"] = True
+                    it["is_imp"] = True
+                    if not it.get("vv_cat"):
+                        it["vv_cat"] = "🚨 V.V. IMPORTANT"
+                it["title"] = t_te or te_dict.get(it["title_en"], it["title_en"])
+                it["ticker_te"] = it["title"]
+                it["details_te"] = d_te or it["title"]
+                it["impact_te"] = imp_te or _default_market_impact_te(it)
+            else:
+                t_te = te_dict.get(it["title_en"], it["title_en"])
+                d_te = te_dict.get(it.get("details_en_str", ""), "") if it.get("details_en_str") else ""
+                if str(t_te).strip().endswith(("...", "…")):
+                    continue
+                it["title"] = t_te
+                it["ticker_te"] = t_te
+                it["details_te"] = d_te or t_te
+                it["impact_te"] = _default_market_impact_te(it)
+            cleaned_list.append(it)
+        out[k] = cleaned_list
+
     return out
 
 
 def fetch_indian_and_global_market_news():
-    """Builds Top Scrolling Flash Ticker from Stock Catalysts + Indian & Global Macro News (24h)"""
+    """Builds Clean, Complete-Meaning Scrolling Flash Ticker + V.V. Important & Top 5 News Lists"""
     base_news = _fetch_market_news_raw()
     out = dict(base_news)
 
     flash_parts = []
-    stock_flashes = _SS.get("latest_stock_flash_te", [])
-    if stock_flashes:
-        flash_parts.extend(stock_flashes[:5])
+    seen_txt = set()
 
-    # Include 24h Corporate Stock News (Q-Results, Orders, Approvals) even in Chart / Heat Map mode
-    for sp in out.get("stocks", [])[:5]:
+    def _add_flash(badge_html, te_line, age_h):
+        clean_l = str(te_line or "").strip()
+        if len(clean_l) < 12 or clean_l.endswith(("...", "…")):
+            return
+        k = clean_l[:32].lower()
+        if k in seen_txt:
+            return
+        seen_txt.add(k)
+        flash_parts.append(
+            f"{badge_html} <b style='color:#ffd700;'>{_html.escape(clean_l)}</b> "
+            f"<span style='color:#79c0ff;font-size:12px;'>({float(age_h):.1f}గం. క్రితం)</span>"
+        )
+
+    # 1. V.V. Important Breaking Macro News First
+    for vp in out.get("vv_imp", [])[:4]:
+        v_cat = vp.get("vv_cat") or "🚨 V.V.IMP"
+        v_col = "#3fb950" if vp.get("bias", 0) > 0 else ("#ff5252" if vp.get("bias", 0) < 0 else "#ffd700")
+        _add_flash(f"<span style='color:{v_col};font-weight:bold;'>[{_html.escape(v_cat)}]</span>", vp.get("ticker_te") or vp.get("title"), vp.get("age_h", 1.0))
+
+    # 2. Live Stock Catalyst Flashes
+    for sf in _SS.get("latest_stock_flash_te", [])[:4]:
+        flash_parts.append(sf)
+
+    # 3. Clean Corporate Stock News (Q-Results, Orders, Approvals — Complete Sentences Only)
+    for sp in out.get("stocks", [])[:6]:
         stk_lbl = sp.get("stock", "NSE")
-        te_txt = _html.escape(sp.get("title", ""))
-        if not te_txt:
-            continue
         if sp.get("bias", 0) > 0:
-            s_badge = f"<span style='color:#3fb950;font-weight:bold;'>[📈 {stk_lbl} • 🟢 పాజిటివ్]</span>"
+            b_html = f"<span style='color:#3fb950;font-weight:bold;'>[📈 {stk_lbl} • 🟢 పాజిటివ్]</span>"
         elif sp.get("bias", 0) < 0:
-            s_badge = f"<span style='color:#ff5252;font-weight:bold;'>[📉 {stk_lbl} • 🔴 నెగటివ్]</span>"
+            b_html = f"<span style='color:#ff5252;font-weight:bold;'>[📉 {stk_lbl} • 🔴 నెగటివ్]</span>"
         else:
-            s_badge = f"<span style='color:#00BFFF;font-weight:bold;'>[🏢 {stk_lbl}]</span>"
-        flash_parts.append(
-            f"{s_badge} <b style='color:#ffd700;'>{te_txt}</b> "
-            f"<span style='color:#79c0ff;font-size:12px;'>({sp.get('age_h', 1.0):.1f}గం. క్రితం)</span>"
-        )
+            b_html = f"<span style='color:#00BFFF;font-weight:bold;'>[🏢 {stk_lbl}]</span>"
+        _add_flash(b_html, sp.get("ticker_te") or sp.get("title"), sp.get("age_h", 1.0))
 
-    # Include Important Indian & Global Macro News (Fallback to latest if no 'is_imp' flagged)
+    # 4. Indian & Global Macro News
     all_macro = [it for it in (out.get("india", []) + out.get("global", [])) if it.get("age_h", 99) <= 24.0]
-    macro_pool = [it for it in all_macro if it.get("is_imp")] or all_macro
-    macro_pool.sort(key=lambda x: x["age_h"])
-
-    for mp in macro_pool[:5]:
-        stk_lbl = (
-            f" [{mp.get('stock', '')}]"
-            if mp.get("stock") and mp.get("stock") not in ("🇮🇳 INDIA MKT", "🌍 GLOBAL", "NSE CORP")
-            else ""
-        )
-        if mp["bias"] > 0:
-            imp_badge = f"<span style='color:#3fb950;font-weight:bold;'>[🔥 IMPORTANT • 🟢 పాజిటివ్{stk_lbl}]</span>"
-        elif mp["bias"] < 0:
-            imp_badge = f"<span style='color:#ff5252;font-weight:bold;'>[🔥 IMPORTANT • 🔴 నెగటివ్{stk_lbl}]</span>"
+    all_macro.sort(key=lambda x: (0 if x.get("vv_imp") else (1 if x.get("is_imp") else 2), x.get("age_h", 99.0)))
+    for mp in all_macro[:5]:
+        if mp.get("bias", 0) > 0:
+            b_html = "<span style='color:#3fb950;font-weight:bold;'>[🌍 మార్కెట్ • 🟢 పాజిటివ్]</span>"
+        elif mp.get("bias", 0) < 0:
+            b_html = "<span style='color:#ff5252;font-weight:bold;'>[🌍 మార్కెట్ • 🔴 నెగటివ్]</span>"
         else:
-            imp_badge = f"<span style='color:#00BFFF;font-weight:bold;'>[🔥 IMPORTANT • 🇮🇳 మార్కెట్{stk_lbl}]</span>"
-        te_txt = _html.escape(mp["title"])
-        flash_parts.append(
-            f"{imp_badge} <b style='color:#ffd700;'>{te_txt}</b> "
-            f"<span style='color:#79c0ff;font-size:12px;'>({mp['age_h']:.1f}గం. క్రితం)</span>"
-        )
+            b_html = "<span style='color:#00BFFF;font-weight:bold;'>[🇮🇳 మార్కెట్ అప్‌డేట్]</span>"
+        _add_flash(b_html, mp.get("ticker_te") or mp.get("title"), mp.get("age_h", 1.0))
 
     out["flash_ticker"] = " &nbsp;&nbsp;&nbsp;✦&nbsp;&nbsp;&nbsp; ".join(flash_parts)
     return out
+
+
+def render_news_alert_popup_overlay():
+    """
+    Top-Right Detailed Telugu News Popup Engine:
+    1. Every day 8:00 AM – 9:15 AM IST: Auto-pops up EVERY 10 MINUTES with Top 5 Most Important Pre-Market News in detailed Telugu.
+    2. Indian Market Time (9:15 AM – 3:30 PM IST, Mon–Fri): Auto-pops up whenever V.V. Important News (RBI Repo Rate, Budget, War, US Fed, Crude, SEBI, Tariffs) breaks.
+    3. Adds a persistent toggle button on the Top Status Bar so you can minimize/reopen anytime.
+    """
+    import streamlit.components.v1 as _comp
+    now_dt = now_ist()
+    now_t = now_dt.time()
+    m_news = fetch_indian_and_global_market_news()
+
+    # Combine & deduplicate all important news items
+    all_pool = []
+    seen_k = set()
+    for bucket_k in ("vv_imp", "india", "global", "stocks"):
+        for it in m_news.get(bucket_k, []):
+            k = str(it.get("title_en", ""))[:40].lower()
+            if k and k not in seen_k:
+                seen_k.add(k)
+                all_pool.append(it)
+
+    all_pool.sort(key=lambda x: (0 if x.get("vv_imp") else (1 if x.get("is_imp") else 2), float(x.get("age_h", 24.0))))
+
+    vv_live_list = [x for x in all_pool if x.get("vv_imp") and float(x.get("age_h", 24.0)) <= 6.0][:5]
+    top5_morning_list = all_pool[:5]
+
+    is_morning_window = (dt_time(8, 0) <= now_t < dt_time(9, 15))
+    is_mkt_window = is_market_open()
+
+    auto_popup = False
+    popup_slot = ""
+    popup_title = "📰 ముఖ్య మార్కెట్ వార్తలు (Top 5)"
+    accent_border = "#ffd700"
+    btn_label = f"📰 Top 5 News"
+    btn_grad = "linear-gradient(90deg,#1d4ed8,#0369a1)"
+    display_items = top5_morning_list
+
+    if is_morning_window and top5_morning_list:
+        auto_popup = True
+        slot_min = (now_dt.minute // 10) * 10
+        popup_slot = f"MORN_{now_dt.strftime('%Y-%m-%d_%H')}_{slot_min:02d}"
+        popup_title = f"🌅 Pre-Market Top 5 ముఖ్య వార్తలు ({now_dt.strftime('%I:%M %p')} • ప్రతి 10 ని.లకు)"
+        accent_border = "#38bdf8"
+        btn_label = "🌅 Top 5 News"
+        btn_grad = "linear-gradient(90deg,#0284c7,#2563eb)"
+        display_items = top5_morning_list
+    elif is_mkt_window and vv_live_list:
+        auto_popup = True
+        vv_sig = "|".join(x.get("title_en", "")[:24] for x in vv_live_list[:3])
+        popup_slot = f"VVIMP_{now_dt.strftime('%Y-%m-%d')}_{abs(hash(vv_sig)) % 100000}"
+        popup_title = f"🚨 V.V. IMPORTANT BREAKING NEWS ({len(vv_live_list)}) — ఇండియన్ మార్కెట్ అలర్ట్"
+        accent_border = "#ef4444"
+        btn_label = f"🚨 V.V.IMP ({len(vv_live_list)})"
+        btn_grad = "linear-gradient(90deg,#dc2626,#b91c1c)"
+        display_items = vv_live_list
+    elif vv_live_list:
+        popup_slot = f"IDLE_VV_{now_dt.strftime('%Y-%m-%d')}"
+        popup_title = f"🚨 V.V. Important & Top 5 మార్కెట్ వార్తలు"
+        accent_border = "#ffd700"
+        btn_label = f"🚨 News ({len(top5_morning_list)})"
+        btn_grad = "linear-gradient(90deg,#7c3aed,#1d4ed8)"
+        display_items = top5_morning_list
+
+    if not display_items:
+        return
+
+    cards_html = ""
+    for idx_n, it in enumerate(display_items, start=1):
+        bias = int(it.get("bias", 0))
+        b_col = "#22c55e" if bias > 0 else ("#ef4444" if bias < 0 else "#38bdf8")
+        b_txt = "🟢 పాజిటివ్" if bias > 0 else ("🔴 నెగటివ్" if bias < 0 else "🟡 న్యూట్రల్")
+        cat_tag = it.get("vv_cat") or it.get("tag") or "📰 Market"
+        stk_tag = it.get("stock", "")
+        hl_te = _html.escape(str(it.get("title", "")))
+        dtl_te = _html.escape(str(it.get("details_te", "")))
+        imp_te = _html.escape(str(it.get("impact_te") or _default_market_impact_te(it)))
+        age_s = f"{float(it.get('age_h', 1.0)):.1f}గం. క్రితం"
+        lnk = str(it.get("link") or "#")
+        vv_pill = "<span style='background:#dc2626;color:#fff;padding:1px 6px;border-radius:10px;font-size:9.5px;font-weight:800;'>🚨 V.V.IMP</span> " if it.get("vv_imp") else ""
+        stk_pill = f"<span style='background:#1e293b;color:#38bdf8;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:800;font-family:monospace;'>{_html.escape(stk_tag)}</span> " if stk_tag and stk_tag not in cat_tag else ""
+        dtl_block = f"<div style='font-size:11.5px;color:#cbd5e1;margin-top:4px;line-height:1.5;'>{dtl_te}</div>" if (dtl_te and dtl_te[:28] != hl_te[:28]) else ""
+
+        cards_html += (
+            f"<div style='background:#161b22;border:1.5px solid {b_col};border-radius:8px;padding:9px 11px;margin-top:8px;'>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;'>"
+            f"<span><b style='color:#ffd700;font-size:11.5px;'>#{idx_n}</b> {vv_pill}{stk_pill}"
+            f"<span style='background:#21262d;color:#ffd700;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;'>{_html.escape(cat_tag)}</span></span>"
+            f"<span style='font-size:10px;font-weight:800;color:{b_col};'>{b_txt} &nbsp;•&nbsp; <span style='color:#79c0ff;'>🕒 {age_s}</span></span>"
+            f"</div>"
+            f"<div style='font-size:13px;font-weight:800;color:#ffffff;margin-top:5px;line-height:1.45;'>📰 {hl_te}</div>"
+            f"{dtl_block}"
+            f"<div style='font-size:11px;color:#79c0ff;background:rgba(56,189,248,0.08);border-left:3px solid {b_col};padding:4px 8px;border-radius:0 4px 4px 0;margin-top:5px;line-height:1.45;'>"
+            f"<b>📊 మార్కెట్ ప్రభావం:</b> {imp_te}</div>"
+            f"<div style='text-align:right;margin-top:4px;'><a href='{lnk}' target='_blank' style='color:#58a6ff;font-size:11px;font-weight:700;text-decoration:none;'>🔗 పూర్తి వార్త చదవండి ↗</a></div>"
+            f"</div>"
+        )
+
+    popup_inner_html = (
+        f"<div style='display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #30363d;padding-bottom:7px;gap:6px;'>"
+        f"<span style='color:#ffd700;font-weight:900;font-size:12.5px;'>{popup_title}</span>"
+        f"<button type='button' id='vv-news-x-btn' style='cursor:pointer;background:#dc2626;color:#fff;padding:2px 9px;border-radius:6px;font-size:12.5px;font-weight:900;border:1px solid #ef4444;touch-action:manipulation;' title='Close'>✖</button>"
+        f"</div>"
+        f"<div id='vv-news-scroll' style='max-height:66vh;overflow-y:auto;padding-right:3px;'>{cards_html}</div>"
+    )
+
+    run_ver = str(int(time.time() * 1000))
+    _comp.html(
+        f"""<!-- vv_news_{run_ver} -->
+        <script>
+        (function() {{
+            const parentWin = window.parent;
+            const parentDoc = parentWin.document;
+            const curSlot = {json.dumps(popup_slot)};
+            const autoOpen = {json.dumps(auto_popup)};
+            const runVer = {json.dumps(run_ver)};
+            const innerHtml = {json.dumps(popup_inner_html)};
+            const borderCol = {json.dumps(accent_border)};
+            const btnLabel = {json.dumps(btn_label)};
+            const btnGrad = {json.dumps(btn_grad)};
+
+            function isNewsDismissed() {{
+                try {{
+                    return (parentWin._dismissedNewsSlot === curSlot) || (parentWin.sessionStorage.getItem('dismissed_news_slot') === curSlot);
+                }} catch (e) {{
+                    return parentWin._dismissedNewsSlot === curSlot;
+                }}
+            }}
+
+            function setNewsDismissed(val) {{
+                parentWin._dismissedNewsSlot = val ? curSlot : '';
+                try {{
+                    if (val) parentWin.sessionStorage.setItem('dismissed_news_slot', curSlot);
+                    else parentWin.sessionStorage.removeItem('dismissed_news_slot');
+                }} catch (e) {{}}
+            }}
+
+            function ensureNewsUI() {{
+                const leftGrp = parentDoc.getElementById('live-left-group');
+                let btn = parentDoc.getElementById('vv-imp-news-btn');
+                if (!btn && leftGrp) {{
+                    btn = parentDoc.createElement('button');
+                    btn.type = 'button';
+                    btn.id = 'vv-imp-news-btn';
+                    btn.style.cssText = 'cursor:pointer;border:1.5px solid #ffd700;color:#ffffff;padding:2px 9px;border-radius:5px;font-weight:800;font-size:12px;white-space:nowrap;box-shadow:0 0 8px rgba(56,189,248,0.45);user-select:none;touch-action:manipulation;display:inline-flex;align-items:center;';
+                    leftGrp.appendChild(btn);
+                }}
+
+                let pop = parentDoc.getElementById('vv-imp-news-popup');
+                if (!pop) {{
+                    pop = parentDoc.createElement('div');
+                    pop.id = 'vv-imp-news-popup';
+                    pop.style.cssText = 'position:fixed;top:44px;right:18px;width:430px;max-width:94vw;background:rgba(11,14,20,0.98);border:2px solid #ffd700;border-radius:12px;padding:11px 13px;z-index:999998;box-shadow:0 12px 32px rgba(0,0,0,0.88);font-family:Inter,"Noto Sans Telugu",sans-serif;display:none;';
+                    parentDoc.body.appendChild(pop);
+                }}
+
+                const showManual = !!parentWin._vvNewsManualOpen;
+                const showAuto = !showManual && autoOpen && curSlot && !isNewsDismissed();
+                const shouldShow = showManual || showAuto;
+
+                if (btn) {{
+                    btn.style.background = btnGrad;
+                    btn.innerHTML = shouldShow ? (btnLabel + ' ▾') : (btnLabel + ' ▴');
+                    const toggleFn = function(e) {{
+                        if (e) {{ e.preventDefault(); e.stopPropagation(); }}
+                        if (shouldShow) {{
+                            parentWin._vvNewsManualOpen = false;
+                            setNewsDismissed(true);
+                        }} else {{
+                            parentWin._vvNewsManualOpen = true;
+                        }}
+                        ensureNewsUI();
+                    }};
+                    btn.onclick = toggleFn;
+                    btn.ontouchend = toggleFn;
+                }}
+
+                if (pop) {{
+                    pop.style.borderColor = borderCol;
+                    if (!shouldShow) {{
+                        pop.style.setProperty('display', 'none', 'important');
+                    }} else {{
+                        if (pop.getAttribute('data-ver') !== runVer) {{
+                            const oldSc = pop.querySelector('#vv-news-scroll');
+                            const oldTop = oldSc ? oldSc.scrollTop : 0;
+                            pop.innerHTML = innerHtml;
+                            pop.setAttribute('data-ver', runVer);
+                            const newSc = pop.querySelector('#vv-news-scroll');
+                            if (newSc && oldTop > 0) newSc.scrollTop = oldTop;
+                        }}
+                        const xBtn = pop.querySelector('#vv-news-x-btn');
+                        if (xBtn) {{
+                            const closeFn = function(e) {{
+                                if (e) {{ e.preventDefault(); e.stopPropagation(); }}
+                                parentWin._vvNewsManualOpen = false;
+                                setNewsDismissed(true);
+                                ensureNewsUI();
+                            }};
+                            xBtn.onclick = closeFn;
+                            xBtn.ontouchend = closeFn;
+                        }}
+                        pop.style.setProperty('display', 'block', 'important');
+                    }}
+                }}
+            }}
+
+            ensureNewsUI();
+            setTimeout(ensureNewsUI, 250);
+            setTimeout(ensureNewsUI, 700);
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def render_market_news_hub(df_all_stocks, processed_charts, df_strategy_stocks=None, watchlist_mode_name=""):
@@ -17276,7 +17630,8 @@ def render_live_ui():
             height=0,
         )
 
-        left_main_box = st.container(height=695, border=False)
+        render_news_alert_popup_overlay()
+        left_main_box = st.container(height=695, border=False)     
         with left_main_box:
             st.markdown("<div class='left-main-scroll-marker'></div>", unsafe_allow_html=True)
             weekly_charts, daily_charts = {}, {}
