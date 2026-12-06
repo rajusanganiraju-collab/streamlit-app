@@ -1566,6 +1566,7 @@ import xml.etree.ElementTree as ET
 
 NEWS_STRAT = "📰 News + Vol + Price Breakout (Only News)"
 DOMINO_STRAT = "🌍 Domino Effect & Crisis Matrix (Victim vs Winner)"
+OI_STRAT = "🔥 NSE Live OI Spurts (+8% Buildup)"
 
 # =========================================================
 # 🌍 DOMINO EFFECT, LIVE MACRO SPIKES & CRISIS MATRIX (v2 PRO)
@@ -9302,7 +9303,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 _dom_side_map[str(_dr['T']).strip()] = "SELL" if any(k in _ds_ic for k in ("SELL", "🔴", "🩸")) else "BUY"
     except Exception:
         pass
-
+    _oi_map_5m = fetch_nse_oi_spurts()
     all_ranked = []
     for _, row in df_u.iterrows():
         ft = row['Fetch_T']
@@ -9579,6 +9580,21 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             bonus_prob += 7
             has_breakout = True
 
+        # 14. 🔥 NSE Live OI Spurts (+8% Long/Short Buildup) [Bucket: CATALYST]
+        _oi_info = _oi_map_5m.get(sym)
+        if _oi_info:
+            _oi_pct = float(_oi_info.get("pct_oi", 0.0) or 0.0)
+            if _oi_pct >= 8.0 and vol_x >= 1.1:
+                if is_b and bull_p >= 58.0:
+                    matched_strats.append(f"🔥OI-Long(+{_oi_pct:.0f}%)")
+                    matched_buckets.add("CATALYST")
+                    bonus_prob += 8
+                    has_breakout = True
+                elif is_s and bear_p >= 58.0:
+                    matched_strats.append(f"🩸OI-Short(+{_oi_pct:.0f}%)")
+                    matched_buckets.add("CATALYST")
+                    bonus_prob += 8
+                    has_breakout = True
         # --- FILTER 4: True Confluence (Must match >= 2 DIFFERENT Buckets) ---
         if len(matched_buckets) < 2 or len(matched_strats) < 2:
             continue
@@ -11010,6 +11026,18 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
             dm_sell = df_dm["Strategy_Icon"].astype(str).str.contains("SELL|🔴|🩸", na=False)
             _add_rows(df_dm[~dm_sell], "🌍 Domino & Crisis Matrix", "BUY")
             _add_rows(df_dm[dm_sell], "🌍 Domino & Crisis Matrix", "SELL")
+    except Exception:
+        pass
+    # 13. 🔥 NSE Live OI Spurts (+8% Buildup)
+    try:
+        _oi_an = fetch_nse_oi_spurts()
+        if _oi_an:
+            _oi_pct_s = pd.to_numeric(
+                df_f["T"].map(lambda s: float((_oi_an.get(str(s).upper().strip()) or {}).get("pct_oi", 0.0))),
+                errors="coerce"
+            ).fillna(0.0)
+            _add_rows(df_f[base_buy & (_oi_pct_s >= 8.0) & (df_f["VolX"] >= 1.1) & (df_f["Bull_P"] >= 55.0)], "🔥 NSE Live OI (+8%)", "BUY")
+            _add_rows(df_f[base_sell & (_oi_pct_s >= 8.0) & (df_f["VolX"] >= 1.1) & (df_f["Bear_P"] >= 55.0)], "🔥 NSE Live OI (+8%)", "SELL")
     except Exception:
         pass
     # Evaluate each (Strategy, Stock) on 5m candles
@@ -14132,6 +14160,23 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
     chart_dom_id = f"tv_lw_{key_idx}"
     bar_sp = 4.5 if len(current_grid_syms) >= 2 else 6.5
     wtbl = pine_res['wave_tbl']
+    
+    # --- 5A START ---
+    _oi_grid_info = fetch_nse_oi_spurts().get(str(disp_sym).upper().strip())
+    oi_badge_html = ""
+    if _oi_grid_info:
+        _oi_p_g = float(_oi_grid_info.get("pct_oi", 0.0) or 0.0)
+        if _oi_p_g >= 5.0 and chg_v >= 0:
+            oi_badge_html = f"<span style='background:#14532d;color:#4ade80;border:1px solid #22c55e;padding:0px 5px;border-radius:3px;font-size:9px;font-weight:bold;'>🔥 OI +{_oi_p_g:.1f}% Long</span>"
+        elif _oi_p_g >= 5.0 and chg_v < 0:
+            oi_badge_html = f"<span style='background:#7f1d1d;color:#fca5a5;border:1px solid #ef4444;padding:0px 5px;border-radius:3px;font-size:9px;font-weight:bold;'>🩸 OI +{_oi_p_g:.1f}% Short</span>"
+        elif _oi_p_g <= -5.0 and chg_v >= 0:
+            oi_badge_html = f"<span style='background:#78350f;color:#fde68a;border:1px solid #f59e0b;padding:0px 5px;border-radius:3px;font-size:9px;font-weight:bold;'>⚡ OI {_oi_p_g:.1f}% SC</span>"
+        elif _oi_p_g <= -5.0 and chg_v < 0:
+            oi_badge_html = f"<span style='background:#431407;color:#fdba74;border:1px solid #f97316;padding:0px 5px;border-radius:3px;font-size:9px;font-weight:bold;'>📉 OI {_oi_p_g:.1f}% LU</span>"
+        elif _oi_p_g != 0:
+            oi_badge_html = f"<span style='background:#1e293b;color:#94a3b8;padding:0px 5px;border-radius:3px;font-size:9px;font-weight:bold;'>OI {_oi_p_g:+.1f}%</span>"
+    
 
     # 📦 LIVE PAYLOAD OBJECT (Pushed silently via 0-height script so main chart iframe NEVER reloads!)
     live_payload = {
@@ -14141,6 +14186,7 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
         "ltp_fmt": f"₹{ltp_v:,.2f}",
         "chg_fmt": f"({chg_v:+.2f}%)",
         "c_col": c_col,
+        "oi_badge_html": oi_badge_html,
         "prod_badge_txt": prod_badge_txt,
         "prod_badge_col": prod_badge_col,
         "buy_title": f"Buy {disp_sym} ({prod_mode}) @ ₹{ltp_v:.2f}",
@@ -14308,6 +14354,8 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                 <span style="background:#1e293b; color:#38bdf8; padding:0px 4px; border-radius:3px; font-size:9px; font-weight:bold;">{tf_short}</span>
                 <span id="hdr_ltp_{chart_dom_id}" style="font-weight:700; font-size:11.5px; color:#ffd700;"></span>
                 <span id="hdr_chg_{chart_dom_id}" style="font-weight:700; font-size:10px;"></span>
+                <span id="hdr_chg_{chart_dom_id}" style="font-weight:700; font-size:10px;"></span>
+                <span id="hdr_oi_{chart_dom_id}" style="display:inline-flex;align-items:center;"></span>
                 <span id="hdr_prod_{chart_dom_id}" class="tr-btn prod-b" onclick="triggerStBtn('{prod_token}')" title="Switch Intraday (MIS) / Longterm (CNC)">⚡ INTRADAY</span>
                 <span id="hdr_buy_{chart_dom_id}" class="tr-btn buy-b" onclick="startNewTrade('{fetch_sym}', '{buy_token}')">BUY</span>
                 <span id="hdr_sell_{chart_dom_id}" class="tr-btn sell-b" onclick="startNewTrade('{fetch_sym}', '{sell_token}')">SELL</span>
@@ -15394,6 +15442,8 @@ def render_pro_grid_chart(fetch_sym, row_data, df_c, timeframe, theme_mode, acti
                     chgEl.innerText = p.chg_fmt || '';
                     chgEl.style.color = p.c_col || '#4ade80';
                 }}
+                const oiEl = document.getElementById('hdr_oi_{chart_dom_id}');
+                if (oiEl) oiEl.innerHTML = p.oi_badge_html || '';
                 const prodEl = document.getElementById('hdr_prod_{chart_dom_id}');
                 if (prodEl) {{
                     prodEl.innerText = p.prod_badge_txt || '⚡ INTRADAY';
@@ -15729,6 +15779,7 @@ def render_live_ui():
                     "All Day Trading Moves 🚀",
                     "🏦 Inst-Backed One-Side Trend",
                     "🔬 CVD Flip Reversal (Before VWAP)",
+                    OI_STRAT,
                     NEWS_STRAT,
                     DOMINO_STRAT,
                     "🔥 First Hour Vol Breakout (ORB+VWAP)",
@@ -16425,11 +16476,29 @@ def render_live_ui():
                 if not _df_news.empty:
                     all_dfs.append(_df_news)
 
-            # 2B. 🌍 DOMINO EFFECT & CRISIS MATRIX
-            elif strat == DOMINO_STRAT:
-                _df_domino, _ = run_domino_crisis_engine(df_filtered, processed_charts)
-                if not _df_domino.empty:
-                    all_dfs.append(_df_domino)
+            # 2B-OI. 🔥 NSE LIVE OI SPURTS (+8% LONG / SHORT BUILDUP)
+            elif strat == OI_STRAT:
+                _oi_map_ai = fetch_nse_oi_spurts()
+                if _oi_map_ai:
+                    _oi_pct_s = pd.to_numeric(
+                        df_filtered['T'].map(lambda s: float((_oi_map_ai.get(str(s).upper().strip()) or {}).get('pct_oi', 0.0))),
+                        errors='coerce'
+                    ).fillna(0.0)
+                    c_oi_buy = base_buy & (_oi_pct_s >= 8.0) & (df_filtered['VolX'] >= 1.1) & (df_filtered['Bull_P'] >= 55.0)
+                    c_oi_sell = base_sell & (_oi_pct_s >= 8.0) & (df_filtered['VolX'] >= 1.1) & (df_filtered['Bear_P'] >= 55.0)
+                    for _mask, _is_b_oi in [(c_oi_buy, True), (c_oi_sell, False)]:
+                        _sub = df_filtered[_mask].copy()
+                        if not _sub.empty:
+                            _sub['_oi_p'] = _oi_pct_s.loc[_sub.index]
+                            _sub['S'] = _calc_unified_power_score(_sub, bonus_pts=5)
+                            _sub['AI_Prob'] = np.clip(68 + _sub['S'], 78, 99).astype(int)
+                            _sub['Strategy_Icon'] = _sub['_oi_p'].map(
+                                lambda v: f"🔥 OI-Long +{v:.0f}% BUY" if _is_b_oi else f"🩸 OI-Short +{v:.0f}% SELL"
+                            )
+                            _sub['AlphaTag'] = _sub['T'].map(
+                                lambda s: f"OI:{(_oi_map_ai.get(str(s).upper().strip()) or {}).get('pct_oi', 0.0):+.1f}% ({(_oi_map_ai.get(str(s).upper().strip()) or {}).get('chg_oi', 0):+,})"
+                            )
+                            all_dfs.append(_sub.sort_values(by=['_oi_p', 'S'], ascending=[False, False]).head(per_strat_cap).drop(columns=['_oi_p'], errors='ignore'))
 
             # 2C. 🔬 CVD FLIP REVERSAL (STRICT VWAP CONFIRMATION + CUMULATIVE VOLUME & PRICE RANKING)
             elif strat == "🔬 CVD Flip Reversal (Before VWAP)":
