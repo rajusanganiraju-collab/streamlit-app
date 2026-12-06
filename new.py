@@ -13064,12 +13064,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     showarrow=False, font=dict(size=11.5, color="#ffffff"),
                     bgcolor="rgba(0,0,0,0)", borderwidth=0
                 )
-                fig.add_annotation(
-                    text=title_html, xref="paper", yref="paper",
-                    x=0, xanchor="left", xshift=28, y=0.98, yanchor="top",
-                    showarrow=False, font=dict(size=11.5, color="#ffffff"),
-                    bgcolor="rgba(0,0,0,0)", borderwidth=0
-                )
+                
 
             # 🔥 MINI-CHART ENTRY, STOP LOSS, TAKE PROFIT & VERTICAL LINE (AI Predictions Style)
             _is_locked_mc = str(key_suffix).startswith("alert_5m_term") or str(key_suffix).startswith("ai_an_chart") or str(key_suffix).startswith("leg_an_chart")
