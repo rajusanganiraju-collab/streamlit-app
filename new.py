@@ -12724,7 +12724,7 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                     f"<span style='color:{_p_col_an}; font-weight:800; font-size:10.5px; font-family:monospace; white-space:nowrap;'>"
                     f"{_p_sign_an}₹{_pnl_rs_an:,.0f} ({_p_sign_an}{_pnl_pct_an:.1f}%)</span>"
                     f"</div>"
-                    f"<div style='font-size:9.5px; font-family:monospace; color:#c9d1d9; margin-top:3px;'>"
+                    f"<div style='font-size:9.5px; font-family:monospace; color:#c9d1d9; margin-top:3px; padding-left:22px;'>"
                     f"<span style='color:#38bdf8;'>{_lbl_in}: ₹{_ent_an:.1f}</span> → "
                     f"<span style='color:{_p_col_an};'>{_lbl_out}: ₹{_ext_an:.1f}</span><br>"
                     f"<span style='color:#ffd700;'>Now: ₹{_now_an:.1f} "
