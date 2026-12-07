@@ -12429,7 +12429,7 @@ def _sync_and_evaluate_legendary_sheet(df_univ, df_all_stocks, save_new=False):
     return records
 
 
-def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", show_crosshair=False, show_vol=False):
+def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", show_crosshair=False, show_vol=False, chart_timeframe="Daily Chart", processed_charts=None):
     """Legendary Swing Strategies Analytics: Google Sheet Sync + Leaderboard + Delivery Net P&L + Locked Daily Charts."""
     if "del_leg_row" in st.query_params:
         _raw = str(st.query_params["del_leg_row"])
@@ -12621,15 +12621,52 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
             sel_recs = list(_u_m.values())
         sel_recs = sel_recs[:ch_lim]
 
-        daily_dict = _fetch_leg_daily_ohlc_batch(tuple(r["Symbol"] for r in sel_recs))
-        daily_100 = {k: v.copy() for k, v in daily_dict.items() if v is not None and not v.empty}
+        req_fts = [f"{r['Symbol']}.NS" for r in sel_recs]
+        chart_dict_leg = {}
+
+        if chart_timeframe == "Intraday (5m)":
+            _p_ch = processed_charts if isinstance(processed_charts, dict) else {}
+            miss_5m = [ft for ft in req_fts if ft not in _p_ch or _p_ch[ft] is None or _p_ch[ft].empty]
+            if miss_5m:
+                ex_5m = fetch_cached_5m_data(miss_5m)
+                if not ex_5m.empty:
+                    for m_ft in miss_5m:
+                        try:
+                            raw_m = ex_5m[m_ft] if isinstance(ex_5m.columns, pd.MultiIndex) else ex_5m
+                            _p_ch[m_ft] = _fix_ist_df(process_5m_data(raw_m))
+                        except Exception:
+                            pass
+            for ft in req_fts:
+                d5 = _p_ch.get(ft)
+                if d5 is not None and not d5.empty:
+                    chart_dict_leg[ft] = d5
+            tf_lbl = "5m Intraday"
+        elif chart_timeframe == "Weekly Chart":
+            w_raw = fetch_historical_charts_data(req_fts, "Weekly Chart")
+            if not w_raw.empty:
+                for ft_w in req_fts:
+                    try:
+                        df_w = w_raw[ft_w] if isinstance(w_raw.columns, pd.MultiIndex) else w_raw
+                        df_w = df_w.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+                        if not df_w.empty:
+                            df_w["SMA_10"] = df_w["Close"].rolling(10).mean()
+                            df_w["SMA_40"] = df_w["Close"].rolling(40).mean()
+                            chart_dict_leg[ft_w] = df_w
+                    except Exception:
+                        pass
+            tf_lbl = "Weekly"
+        else:
+            daily_dict = _fetch_leg_daily_ohlc_batch(tuple(r["Symbol"] for r in sel_recs))
+            chart_dict_leg = {k: v.copy() for k, v in daily_dict.items() if v is not None and not v.empty}
+            tf_lbl = "Daily"
+
         lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
 
         buy_rows, sell_rows = [], []
         for r in sel_recs:
             sym = r["Symbol"]
             ft = f"{sym}.NS"
-            if ft not in daily_100:
+            if ft not in chart_dict_leg or chart_dict_leg[ft].empty:
                 continue
             br = dict(lu_all.get(sym, {}))
             br["T"], br["Fetch_T"] = sym, ft
@@ -12648,8 +12685,8 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
             _st_lg = str(r.get("Status", "")).upper()
             _is_tgt_lg = (_oc_lg == "TGT") or ("TGT HIT" in _st_lg)
             _is_sl_lg = (_oc_lg == "SL") or ("SL HIT" in _st_lg)
-            _cur_daily_cl = float(daily_100[ft]["Close"].iloc[-1])
-            _now_lg = float(lu_all.get(sym, {}).get("P", _cur_daily_cl) or _cur_daily_cl)
+            _cur_bar_cl = float(chart_dict_leg[ft]["Close"].iloc[-1])
+            _now_lg = float(lu_all.get(sym, {}).get("P", _cur_bar_cl) or _cur_bar_cl)
             br["Alert_Outcome"] = "TGT" if _is_tgt_lg else ("SL" if _is_sl_lg else _oc_lg)
             br["Alert_Exit"] = float(r.get("Target", 0) or 0) if _is_tgt_lg else (float(r.get("SL", 0) or 0) if _is_sl_lg else _now_lg)
             br["Alert_Now"] = _now_lg
@@ -12659,11 +12696,11 @@ def render_legendary_analytics_terminal(df_all_stocks, view_mode="Heat Map", sho
             (buy_rows if r["Side"] == "BUY" else sell_rows).append(br)
 
         if buy_rows:
-            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:8px 0 4px 0; color:#3fb950;'>🟢 BUY Locked Swing Daily Charts ({len(buy_rows)})</div>", unsafe_allow_html=True)
-            render_chart_grid(pd.DataFrame(buy_rows), True, f"leg_an_chart_b_{ch_dt}", "Daily Chart", daily_100, show_crosshair, show_vol)
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:8px 0 4px 0; color:#3fb950;'>🟢 BUY Locked Swing {tf_lbl} Charts ({len(buy_rows)})</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(buy_rows), True, f"leg_an_chart_b_{ch_dt}", chart_timeframe, chart_dict_leg, show_crosshair, show_vol)
         if sell_rows:
-            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:10px 0 4px 0; color:#f85149;'>🔴 SELL Locked Swing Daily Charts ({len(sell_rows)})</div>", unsafe_allow_html=True)
-            render_chart_grid(pd.DataFrame(sell_rows), True, f"leg_an_chart_s_{ch_dt}", "Daily Chart", daily_100, show_crosshair, show_vol)
+            st.markdown(f"<div style='font-size:15px; font-weight:bold; margin:10px 0 4px 0; color:#f85149;'>🔴 SELL Locked Swing {tf_lbl} Charts ({len(sell_rows)})</div>", unsafe_allow_html=True)
+            render_chart_grid(pd.DataFrame(sell_rows), True, f"leg_an_chart_s_{ch_dt}", chart_timeframe, chart_dict_leg, show_crosshair, show_vol)
         return
 
     # =========================================================
@@ -16087,7 +16124,7 @@ def render_live_ui():
                 _UI['sort_mode'] = sort_mode
                 search_stock = st.selectbox("Search Stock", ["-- None --"] + all_names)
                 _tf_opts = ["Intraday (5m)", "Daily Chart", "Weekly Chart"]
-                _default_tf = 1 if watchlist_mode in ["Swing Trading 📈", "Legendary Strategy 🏆"] else 0
+                _default_tf = 1 if watchlist_mode in ["Swing Trading 📈", "Legendary Strategy 🏆", "🏆 Legendary Analytics"] else 0
                 chart_timeframe = st.radio("Timeframe", _tf_opts, index=_default_tf)
                 _UI['chart_timeframe'] = chart_timeframe
                 show_crosshair = st.toggle("⌖ Mini-Chart Crosshair (Price/Time)", value=False)
@@ -18245,7 +18282,8 @@ def render_live_ui():
                 elif watchlist_mode == "🏆 Legendary Analytics":
                     render_legendary_analytics_terminal(
                         df_all_stocks, view_mode=view_mode,
-                        show_crosshair=show_crosshair, show_vol=show_vol
+                        show_crosshair=show_crosshair, show_vol=show_vol,
+                        chart_timeframe=chart_timeframe, processed_charts=processed_charts
                     )
                 elif watchlist_mode == "My Portfolio 💼" and view_mode == "Heat Map":
                     try:
