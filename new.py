@@ -17438,13 +17438,70 @@ def render_live_ui():
         _status_border = "#238636" if _m_open_top else "#f85149"
         _status_title = "🟢 <b style='font-size:14px;'>LIVE</b>" if _m_open_top else "🔴 <b style='font-size:14px;'>CLOSED</b>"
 
-        # ✅ ALWAYS FETCH SCROLLING NEWS IN ALL MODES (Heat Map, Chart, News)
+        # ✅ ALWAYS FETCH SCROLLING NEWS + TOP 5 F&O GAINERS & LOSERS (WITH 5M HOVER MINI-CHARTS)
+        _gl_charts_map = {}
+        _gl_ticker_unit = ""
+        if not _df_mkt.empty:
+            _gl_g_df = _df_mkt[_df_mkt['Day_C'] > 0].sort_values('Day_C', ascending=False).head(5)
+            if _gl_g_df.empty:
+                _gl_g_df = _df_mkt.sort_values('Day_C', ascending=False).head(5)
+            _gl_l_df = _df_mkt[_df_mkt['Day_C'] < 0].sort_values('Day_C', ascending=True).head(5)
+            if _gl_l_df.empty:
+                _gl_l_df = _df_mkt.sort_values('Day_C', ascending=True).head(5)
+
+            _gl_all_rows = [(r, True, idx_g + 1) for idx_g, (_, r) in enumerate(_gl_g_df.iterrows())] + [
+                (r, False, idx_l + 1) for idx_l, (_, r) in enumerate(_gl_l_df.iterrows())
+            ]
+            _gl_miss_fts = [
+                r['Fetch_T'] for r, _, _ in _gl_all_rows
+                if (r['Fetch_T'] not in processed_charts or processed_charts[r['Fetch_T']].empty)
+                and (r['Fetch_T'] not in _SS.get('5m_store', {}) or _SS['5m_store'][r['Fetch_T']].empty)
+            ]
+            if _gl_miss_fts:
+                _gl_ex_5m = fetch_cached_5m_data(_gl_miss_fts)
+                if not _gl_ex_5m.empty:
+                    for _gft in _gl_miss_fts:
+                        try:
+                            _graw = _gl_ex_5m[_gft] if isinstance(_gl_ex_5m.columns, pd.MultiIndex) else _gl_ex_5m
+                            processed_charts[_gft] = _fix_ist_df(process_5m_data(_graw))
+                        except Exception:
+                            pass
+
+            _g_chips, _l_chips = [], []
+            for _gr, _is_g, _rk in _gl_all_rows:
+                _gsym = str(_gr['T']).strip()
+                _gft = str(_gr['Fetch_T'])
+                _gltp = float(_gr['P'])
+                _gdc = float(_gr['Day_C'])
+                _gbadge = f"🚀 #{_rk} Gainer" if _is_g else f"🩸 #{_rk} Loser"
+                _gl_charts_map[_gsym] = _build_inline_mini_chart_html(
+                    _gsym, _gr, processed_charts.get(_gft, pd.DataFrame()), _gbadge
+                )
+                _cls = "gl-up" if _is_g else "gl-dn"
+                _arr = "▲" if _is_g else "▼"
+                _chip_html = (
+                    f"<a class='fno-gl-chip {_cls}' data-sym='{_html.escape(_gsym)}' "
+                    f"href='?grid_sym={_html.escape(_gft)}' target='_self'>"
+                    f"{_arr} <b>{_html.escape(_gsym)}</b> ₹{_gltp:,.1f} ({_gdc:+.2f}%)</a>"
+                )
+                (_g_chips if _is_g else _l_chips).append(_chip_html)
+
+            _gl_ticker_unit = (
+                "<span class='fno-gl-lbl-g'>🚀 F&amp;O TOP 5 GAINERS:</span> "
+                + " ".join(_g_chips)
+                + " &nbsp;&nbsp;✦&nbsp;&nbsp; "
+                + "<span class='fno-gl-lbl-l'>🩸 F&amp;O TOP 5 LOSERS:</span> "
+                + " ".join(_l_chips)
+                + " &nbsp;&nbsp;&nbsp;✦&nbsp;&nbsp;&nbsp; "
+            )
+
         _flash_str = fetch_indian_and_global_market_news().get("flash_ticker", "")
-        _flash_inner = (
-            f"📢 <b>తెలుగు మార్కెట్ వార్తలు:</b> {_flash_str} &nbsp;&nbsp;&nbsp;✦&nbsp;&nbsp;&nbsp; "
+        _news_unit = (
             f"📢 <b>తెలుగు మార్కెట్ వార్తలు:</b> {_flash_str}"
             if _flash_str else "📢 <b>తెలుగు మార్కెట్ వార్తలు:</b> 24 గంటల బ్రేకింగ్ న్యూస్ లోడ్ అవుతోంది..."
         )
+        _combined_scroll_unit = f"{_gl_ticker_unit}{_news_unit} &nbsp;&nbsp;&nbsp;✦&nbsp;&nbsp;&nbsp; "
+        _flash_inner = _combined_scroll_unit + _combined_scroll_unit
 
         # 🔔 5-MIN CANDLE CLOSE AUTO POPUP CALCULATION (FRESH STOCKS FOR POPUP + ALL LOCKED FOR ALERT BUTTON)
         _now_ist_dt = now_ist()
@@ -17800,7 +17857,64 @@ def render_live_ui():
                     if (boxEl) boxEl.style.display = 'block';
                 }}
 
-                // 3. Top Header News Ticker
+                // 3. Top Header News Ticker + F&O Top 5 Gainers/Losers Hover 5m Mini-Chart Popup
+                if (!parentDoc.getElementById('fno-gl-style')) {{
+                    const glSt = parentDoc.createElement('style');
+                    glSt.id = 'fno-gl-style';
+                    glSt.textContent = `
+                        .fno-gl-lbl-g {{
+                            color: #4ade80; font-weight: 800; font-size: 11px;
+                            padding: 1px 6px; background: rgba(34,197,94,0.16);
+                            border: 1px solid #22c55e; border-radius: 4px;
+                            vertical-align: middle;
+                        }}
+                        .fno-gl-lbl-l {{
+                            color: #f87171; font-weight: 800; font-size: 11px;
+                            padding: 1px 6px; background: rgba(239,68,68,0.16);
+                            border: 1px solid #ef4444; border-radius: 4px;
+                            vertical-align: middle;
+                        }}
+                        .fno-gl-chip {{
+                            display: inline-block;
+                            padding: 0px 7px; margin: 0px 2px; border-radius: 4px;
+                            font-family: monospace; font-size: 11.5px; font-weight: 700;
+                            line-height: 20px; vertical-align: middle;
+                            text-decoration: none !important; cursor: pointer;
+                            transition: background 0.12s;
+                        }}
+                        .fno-gl-chip.gl-up {{
+                            background: rgba(34,197,94,0.18); color: #86efac !important;
+                            border: 1px solid rgba(34,197,94,0.5);
+                        }}
+                        .fno-gl-chip.gl-up:hover {{
+                            background: #16a34a; color: #ffffff !important; border-color: #4ade80;
+                        }}
+                        .fno-gl-chip.gl-dn {{
+                            background: rgba(239,68,68,0.18); color: #fca5a5 !important;
+                            border: 1px solid rgba(239,68,68,0.5);
+                        }}
+                        .fno-gl-chip.gl-dn:hover {{
+                            background: #dc2626; color: #ffffff !important; border-color: #f87171;
+                        }}
+                        #fno-gl-hover-popup {{
+                            position: fixed;
+                            display: none;
+                            width: 365px;
+                            max-width: 92vw;
+                            z-index: 9999999;
+                            background: #0b0e14;
+                            border: 1.5px solid #38bdf8;
+                            border-radius: 9px;
+                            padding: 2px;
+                            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.92);
+                            pointer-events: auto;
+                        }}
+                    `;
+                    parentDoc.head.appendChild(glSt);
+                }}
+
+                parentWin._fnoGlCharts = {json.dumps(_gl_charts_map)};
+
                 if (!parentWin._flashEpoch) parentWin._flashEpoch = Date.now();
                 let hdrNewsBar = parentDoc.getElementById('top-header-news-bar');
                 if (!hdrNewsBar) {{
@@ -17811,13 +17925,80 @@ def render_live_ui():
                 }}
                 const flashEl = parentDoc.getElementById('flash-ticker-el');
                 const newFlashHtml = {json.dumps(_flash_inner)};
-                if (flashEl) {{
-                    if (flashEl.getAttribute('data-news-len') !== String(newFlashHtml.length) || !flashEl.innerHTML) {{
+                if (flashEl && !parentWin._glHoverActive) {{
+                    if (flashEl.getAttribute('data-news-sig') !== newFlashHtml || !flashEl.innerHTML) {{
                         flashEl.innerHTML = newFlashHtml;
-                        flashEl.setAttribute('data-news-len', String(newFlashHtml.length));
+                        flashEl.setAttribute('data-news-sig', newFlashHtml);
                         const elapsedSec = ((Date.now() - parentWin._flashEpoch) / 1000) % 95;
                         flashEl.style.animationDelay = (-elapsedSec) + 's';
                     }}
+                }}
+
+                let glPop = parentDoc.getElementById('fno-gl-hover-popup');
+                if (!glPop) {{
+                    glPop = parentDoc.createElement('div');
+                    glPop.id = 'fno-gl-hover-popup';
+                    parentDoc.body.appendChild(glPop);
+                }}
+
+                if (!parentWin._fnoGlBound) {{
+                    parentWin._fnoGlBound = true;
+                    let hideGlTimer = null;
+
+                    const showGlPopup = (chipEl) => {{
+                        if (hideGlTimer) {{ clearTimeout(hideGlTimer); hideGlTimer = null; }}
+                        const sym = chipEl.getAttribute('data-sym');
+                        const chartHtml = (parentWin._fnoGlCharts || {{}})[sym];
+                        if (!chartHtml) return;
+                        parentWin._glHoverActive = true;
+                        const pop = parentDoc.getElementById('fno-gl-hover-popup');
+                        const flEl = parentDoc.getElementById('flash-ticker-el');
+                        if (flEl) flEl.style.animationPlayState = 'paused';
+                        if (!pop) return;
+                        pop.innerHTML = chartHtml;
+                        const rect = chipEl.getBoundingClientRect();
+                        const popW = Math.min(365, parentWin.innerWidth * 0.92);
+                        const leftPos = Math.max(8, Math.min(rect.left, parentWin.innerWidth - popW - 10));
+                        pop.style.left = leftPos + 'px';
+                        pop.style.top = (rect.bottom + 4) + 'px';
+                        pop.style.display = 'block';
+                    }};
+
+                    const scheduleHideGl = () => {{
+                        if (hideGlTimer) clearTimeout(hideGlTimer);
+                        hideGlTimer = setTimeout(() => {{
+                            parentWin._glHoverActive = false;
+                            const pop = parentDoc.getElementById('fno-gl-hover-popup');
+                            const flEl = parentDoc.getElementById('flash-ticker-el');
+                            if (pop) pop.style.display = 'none';
+                            if (flEl) flEl.style.animationPlayState = '';
+                        }}, 220);
+                    }};
+
+                    parentDoc.addEventListener('mouseover', (e) => {{
+                        const chip = e.target && e.target.closest ? e.target.closest('.fno-gl-chip') : null;
+                        if (chip) {{
+                            showGlPopup(chip);
+                            return;
+                        }}
+                        const inPop = e.target && e.target.closest ? e.target.closest('#fno-gl-hover-popup') : null;
+                        if (inPop && hideGlTimer) {{
+                            clearTimeout(hideGlTimer);
+                            hideGlTimer = null;
+                        }}
+                    }});
+
+                    parentDoc.addEventListener('mouseout', (e) => {{
+                        const chip = e.target && e.target.closest ? e.target.closest('.fno-gl-chip') : null;
+                        const inPop = e.target && e.target.closest ? e.target.closest('#fno-gl-hover-popup') : null;
+                        if (chip || inPop) {{
+                            const rel = e.relatedTarget;
+                            if (rel && rel.closest && (rel.closest('.fno-gl-chip') || rel.closest('#fno-gl-hover-popup'))) {{
+                                return;
+                            }}
+                            scheduleHideGl();
+                        }}
+                    }});
                 }}
 
                 // 4. Right 20% Panel Toggle Logic
