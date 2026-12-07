@@ -9160,12 +9160,12 @@ def apply_legendary_levels_to_daily_chart(fig, df_chart, sym, strat_name="", row
     except Exception:
         return fig, None
 def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_res):
-    """High-Precision Live Scanner with 5 Stock-Selection Filters:
-    1. Pure F&O SELL + Daily ATR >= 1.8% Volatility Filter
-    2. ATR Fuel (<= 65% used) & VWAP Extension Cap (<= 1.5%)
-    3. Sector Leadership Priority + Max 1 Stock Per Sector Per Day
+    """Calibrated Live Scanner with 5 Stock-Selection Filters + Diagnostic Funnel:
+    1. Pure F&O SELL + Daily ATR >= 1.4% Volatility Filter + Gap-Continuation Support
+    2. Balanced ATR Fuel (<= 85% / 95% Ign) & VWAP Extension Cap (<= 2.0% / 2.5% Ign)
+    3. Sector Leadership Priority + Max 1 Stock Per Unified Sector Per Day
     4. True Multi-Bucket Confluence (>= 2 Distinct Buckets: TREND / FLOW / BREAKOUT / CATALYST)
-    5. Daily Clean-Room Hurdle Check (50/200 SMA & 52W High/Low >= 1.5x Risk away)
+    5. Daily Clean-Room Hurdle Check (50/200 SMA & 52W High/Low >= 1.0x Risk away)
     """
     if df_universe is None or df_universe.empty:
         return []
@@ -9190,6 +9190,20 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         return []
 
     df_u_all = df_universe.drop_duplicates(subset=['Fetch_T']).copy()
+
+    # Sync true 5m relative volume so stale/delayed daily VolX never blocks live movers
+    _true_vx = {}
+    for _ft_v, _df5_v in processed_charts.items():
+        if _df5_v is not None and not _df5_v.empty and 'Volume' in _df5_v.columns and len(_df5_v) >= 15:
+            _vs = _df5_v['Volume'].fillna(0.0).astype(float)
+            _sv = (_df5_v.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
+            _tdv, _pv = _vs[_sv == _sv.iloc[-1]], _vs[_sv < _sv.iloc[-1]]
+            _bv = float(_pv.mean()) if (len(_pv) >= 10 and float(_pv.mean()) > 0) else float(_vs.mean())
+            if _bv > 0 and not _tdv.empty:
+                _true_vx[_ft_v] = round(max(float(_tdv.mean()) / _bv, float(_tdv.tail(6).max()) / (_bv * 1.35)), 1)
+    if _true_vx:
+        _mvx = pd.to_numeric(df_u_all['Fetch_T'].map(_true_vx), errors='coerce').fillna(df_u_all['VolX'])
+        df_u_all['VolX'] = np.clip(np.maximum(df_u_all['VolX'].clip(upper=12.0), _mvx), 0.5, 12.0).round(1)
 
     # Helper: Unify NIFTY_50_SECTORS & PF_SECTOR_MAP into the exact same 15 canonical sectors
     _sym_to_n50_sec = {s: sec for sec, slist in NIFTY_50_SECTORS.items() for s in slist}
@@ -9260,17 +9274,35 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         elif _buy_ratio <= 0.42:
             allow_buy = False
 
-    min_buy_move = max(1.0, nifty_day_c * 1.25) if nifty_day_c > 0 else 1.0
-    min_sell_move = min(-1.0, nifty_day_c * 1.25) if nifty_day_c < 0 else -1.0
-    min_vol_x = 1.4 if now_t <= dt_time(10, 45) else 1.35
+    # Cap min_move at 1.25% so big Nifty trend days never conflict with ATR fuel cap
+    min_buy_move = max(0.80, min(1.25, nifty_day_c * 1.10)) if nifty_day_c > 0 else 0.80
+    min_sell_move = min(-0.80, max(-1.25, nifty_day_c * 1.10)) if nifty_day_c < 0 else -0.80
+    min_vol_x = 1.15
 
-    df_u = df_u_all[(df_u_all['Day_C'].abs() >= 1.0) & (df_u_all['VolX'] >= min_vol_x)].copy()
+    # Allow both strong intraday moves (Day_C >= 0.80%) AND gap-continuation moves (Day_C >= 0.50% + Net C >= 1.25%)
+    _move_ok = (
+        (df_u_all['Day_C'].abs() >= 0.80)
+        | ((df_u_all['Day_C'].abs() >= 0.50) & (df_u_all['C'].abs() >= 1.25) & ((df_u_all['Day_C'] * df_u_all['C']) > 0))
+    )
+    df_u = df_u_all[_move_ok & (df_u_all['VolX'] >= min_vol_x)].copy()
+
+    diag = {
+        "time": now_dt.strftime("%I:%M %p"),
+        "breadth": f"{_buy_ratio * 100:.0f}% Bull ({'BUY Only' if not allow_sell else ('SELL Only' if not allow_buy else 'Both')})",
+        "univ": len(df_u_all), "movers": len(df_u), "dir_ok": 0, "atr_ok": 0,
+        "vol_slope_ok": 0, "buckets_ok": 0, "prob_ok": 0, "hurdle_ok": 0, "picked": 0
+    }
     if df_u.empty:
+        _SS['scan_5m_diag'] = diag
         return []
 
     intra_ema = df_u['Intra_EMA10'].where(df_u['Intra_EMA10'] > 0, df_u['VWAP'])
-    base_buy = (df_u['P'] > intra_ema) & (df_u['P'] > df_u['VWAP']) & (df_u['Day_C'] >= min_buy_move)
-    base_sell = (df_u['P'] < intra_ema) & (df_u['P'] < df_u['VWAP']) & (df_u['Day_C'] <= min_sell_move)
+    base_buy = (df_u['P'] > intra_ema) & (df_u['P'] > df_u['VWAP']) & (
+        (df_u['Day_C'] >= min_buy_move) | ((df_u['Day_C'] >= 0.50) & (df_u['C'] >= 1.25))
+    )
+    base_sell = (df_u['P'] < intra_ema) & (df_u['P'] < df_u['VWAP']) & (
+        (df_u['Day_C'] <= min_sell_move) | ((df_u['Day_C'] <= -0.50) & (df_u['C'] <= -1.25))
+    )
 
     sniper_map = {}
     for side_k in ('buy', 'sell'):
@@ -9303,8 +9335,10 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                 _dom_side_map[str(_dr['T']).strip()] = "SELL" if any(k in _ds_ic for k in ("SELL", "🔴", "🩸")) else "BUY"
     except Exception:
         pass
+
     _oi_map_5m = fetch_nse_oi_spurts()
     all_ranked = []
+
     for _, row in df_u.iterrows():
         ft = row['Fetch_T']
         sym = str(row['T']).strip()
@@ -9320,15 +9354,16 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if not (is_b or is_s):
             continue
 
-        # --- FILTER 1: Pure F&O Universe for SELL + Min Volatility (Daily ATR >= 1.8%) ---
+        # --- FILTER 1: Pure F&O Universe for SELL + Min Volatility (Daily ATR >= 1.4%) ---
         if is_s and sym not in _fno_strict_set:
             continue
         daily_atr = float(row.get('ATR', 0.0) or 0.0)
         if daily_atr <= 0:
             daily_atr = ltp * 0.02
         daily_atr_pct = (daily_atr / max(ltp, 1.0)) * 100.0
-        if daily_atr_pct < 1.8:
+        if daily_atr_pct < 1.4:
             continue
+        diag["dir_ok"] += 1
 
         df_5m = processed_charts.get(ft, pd.DataFrame())
         td_5m = pd.DataFrame()
@@ -9342,7 +9377,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         is_clean_ign = False
         ign_vol_x = 0.0
         if 'Volume' in df_5m.columns and len(df_5m) >= 8:
-            _v_base_ign = float(df_5m['Volume'].iloc[:-2].tail(20).mean())
+            _v_base_ign = float(df_5m['Volume'].iloc[:-2].tail(20).median())
             if _v_base_ign > 0:
                 for _k_off in (-1, -2):
                     _ib = td_5m.iloc[_k_off]
@@ -9370,12 +9405,12 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                             ign_vol_x = round(_iv / _v_base_ign, 1)
                             break
 
-        # --- FILTER 2: ATR Fuel & VWAP Extension Cap (Clean VWAP Ignition gets 75% / 2.0% room) ---
-        day_move_rs = max(hi - lo, abs(ltp - op))
+        # --- FILTER 2: Balanced ATR Fuel (<= 85% / 95% Ign) & VWAP Extension (<= 2.0% / 2.5% Ign) ---
+        day_move_rs = abs(ltp - op)
         atr_used_pct = (day_move_rs / max(daily_atr, 0.01)) * 100.0
         vwap_dist_pct = (abs(ltp - vwap) / max(vwap, 1.0)) * 100.0
-        _max_atr_cap = 75.0 if is_clean_ign else 65.0
-        _max_vwap_cap = 2.0 if is_clean_ign else 1.5
+        _max_atr_cap = 95.0 if is_clean_ign else 85.0
+        _max_vwap_cap = 2.5 if is_clean_ign else 2.0
         if atr_used_pct > _max_atr_cap or vwap_dist_pct > _max_vwap_cap:
             continue
 
@@ -9384,24 +9419,28 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         if (sym not in saved_locks) and (stock_sec != "OTHER") and (stock_sec in _locked_sectors):
             continue
         sec_avg = _sec_mean_map.get(stock_sec, 0.0)
-        if is_b and sec_avg < -0.15:
+        if is_b and sec_avg < -0.25:
             continue
-        if is_s and sec_avg > 0.15:
+        if is_s and sec_avg > 0.25:
             continue
         sec_bonus = 4.0 if ((is_b and stock_sec in _top_bull_secs) or (is_s and stock_sec in _top_bear_secs)) else 0.0
+        diag["atr_ok"] += 1
 
-        if 'Volume' in df_5m.columns and len(df_5m) >= 5:
-            _v_med = float(df_5m['Volume'].iloc[:-1].tail(20).median())
-            _recent_v = float(td_5m['Volume'].iloc[-2:].max()) if len(td_5m) >= 2 else float(td_5m['Volume'].iloc[-1])
-            if _v_med <= 0 or _recent_v < (_v_med * 1.10):
+        # Post-9:30 AM volume baseline (avoids 9:15 AM opening & prev-day 3:15 PM spike distortion)
+        if 'Volume' in td_5m.columns and len(td_5m) >= 5:
+            _post_open_v = td_5m['Volume'].iloc[3:-1] if len(td_5m) >= 7 else td_5m['Volume'].iloc[:-1]
+            _v_med = float(_post_open_v.median()) if not _post_open_v.empty else 0.0
+            _recent_v = float(td_5m['Volume'].iloc[-3:].max())
+            if _v_med > 0 and _recent_v < (_v_med * 0.85):
                 continue
 
         _ema_s = td_5m['EMA_10'] if 'EMA_10' in td_5m.columns else td_5m['Close'].ewm(span=10, adjust=False).mean()
         _e_now = float(_ema_s.iloc[-1])
         _e_prev3 = float(_ema_s.iloc[-4]) if len(_ema_s) >= 4 else float(_ema_s.iloc[0])
         _e_slope_pct = ((_e_now - _e_prev3) / _e_prev3 * 100.0) if _e_prev3 > 0 else 0.0
-        if (is_b and _e_slope_pct < 0.06) or (is_s and _e_slope_pct > -0.06):
+        if (is_b and _e_slope_pct < 0.04) or (is_s and _e_slope_pct > -0.04):
             continue
+        diag["vol_slope_ok"] += 1
 
         atr_5m = float(td_5m['ATR_13'].iloc[-1]) if ('ATR_13' in td_5m.columns and pd.notna(td_5m['ATR_13'].iloc[-1])) else float((td_5m['High'] - td_5m['Low']).tail(10).mean())
         atr_5m = max(atr_5m, ltp * 0.0025)
@@ -9420,10 +9459,10 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         _rec_em = _ema_s.tail(3)
         is_10ema_trend = False
         if is_b:
-            if float((_rec_b['Close'] > _rec_vw).mean()) >= 0.80 and bool((_rec_b['Close'].tail(3) > _rec_em).all()) and _e_slope_pct >= 0.08 and ((ltp <= ema10 * 1.006) or (ltp >= hi * 0.996)):
+            if float((_rec_b['Close'] > _rec_vw).mean()) >= 0.75 and bool((_rec_b['Close'].tail(3) > _rec_em).all()) and _e_slope_pct >= 0.05:
                 is_10ema_trend = True
         else:
-            if float((_rec_b['Close'] < _rec_vw).mean()) >= 0.80 and bool((_rec_b['Close'].tail(3) < _rec_em).all()) and _e_slope_pct <= -0.08 and ((ltp >= ema10 * 0.994) or (ltp <= lo * 1.004)):
+            if float((_rec_b['Close'] < _rec_vw).mean()) >= 0.75 and bool((_rec_b['Close'].tail(3) < _rec_em).all()) and _e_slope_pct <= -0.05:
                 is_10ema_trend = True
 
         if is_10ema_trend:
@@ -9442,12 +9481,12 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
 
         # 3. 5m CVD Flip [Bucket: FLOW]
         b_flips, s_flips = _detect_5m_cvd_flips(td_5m)
-        if is_b and b_flips and (len(td_5m) - b_flips[-1]) <= 3:
+        if is_b and b_flips and (len(td_5m) - b_flips[-1]) <= 4:
             matched_strats.append("🔬CVD-Flip BUY")
             matched_buckets.add("FLOW")
             bonus_prob += 7
             has_pullback = True
-        elif is_s and s_flips and (len(td_5m) - s_flips[-1]) <= 3:
+        elif is_s and s_flips and (len(td_5m) - s_flips[-1]) <= 4:
             matched_strats.append("🔬CVD-Flip SELL")
             matched_buckets.add("FLOW")
             bonus_prob += 7
@@ -9472,20 +9511,15 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                     matched_buckets.add("TREND")
                     bonus_prob += 5
                     has_pullback = True
-            elif is_s and (rec6['High'].iloc[:-1] >= rec6['VWAP'].iloc[:-1]).any():
-                matched_strats.append("⚡VWAP-Cross")
-                matched_buckets.add("TREND")
-                bonus_prob += 5
-                has_pullback = True
 
         # 5. 1-Hr ORB (Active till 11:30 AM) [Bucket: BREAKOUT]
-        if is_morning_session and abs(day_c) >= 1.2:
-            if is_b and ltp > op and (op - lo) <= (ltp * 0.006):
+        if is_morning_session and abs(day_c) >= 0.9:
+            if is_b and ltp > op and (op - lo) <= (ltp * 0.007):
                 matched_strats.append("🔥1Hr-ORB")
                 matched_buckets.add("BREAKOUT")
                 bonus_prob += 6
                 has_breakout = True
-            elif is_s and ltp < op and (hi - op) <= (ltp * 0.006):
+            elif is_s and ltp < op and (hi - op) <= (ltp * 0.007):
                 matched_strats.append("🔥1Hr-ORB")
                 matched_buckets.add("BREAKOUT")
                 bonus_prob += 6
@@ -9502,8 +9536,8 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
                     has_breakout = True
 
         # 7. Gap & Go (SELL-side only) [Bucket: BREAKOUT]
-        if is_morning_session and abs(day_c) >= 1.2:
-            if is_s and (hi - op) <= (ltp * 0.003):
+        if is_morning_session and abs(day_c) >= 0.9:
+            if is_s and (hi - op) <= (ltp * 0.004):
                 matched_strats.append("🩸Gap&Go")
                 matched_buckets.add("BREAKOUT")
                 bonus_prob += 7
@@ -9519,7 +9553,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             elif is_s and ltp < prev_l:
                 _lb = td_5m.iloc[-1]
                 _lb_rng = max(0.01, float(_lb['High'] - _lb['Low']))
-                if (ltp <= vwap * 0.997) and (float(_lb['High']) <= vwap * 1.001) and (((float(_lb['High']) - float(_lb['Close'])) / _lb_rng) >= 0.58):
+                if (ltp <= vwap * 0.998) and (float(_lb['High']) <= vwap * 1.002) and (((float(_lb['High']) - float(_lb['Close'])) / _lb_rng) >= 0.50):
                     matched_strats.append("🩸PDL-BO")
                     matched_buckets.add("BREAKOUT")
                     bonus_prob += 6
@@ -9528,14 +9562,14 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         # 9. Dip-Bounce / Rally-Reject [Bucket: TREND]
         if is_b:
             day_pb = ((hi - ltp) / max(hi, 1.0)) * 100.0
-            if 0.6 <= day_pb <= 3.5 and (lo <= vwap * 1.005 or lo <= ema10 * 1.005):
+            if 0.5 <= day_pb <= 3.5 and (lo <= vwap * 1.005 or lo <= ema10 * 1.005):
                 matched_strats.append("🧲Dip-Bounce")
                 matched_buckets.add("TREND")
                 bonus_prob += 5
                 has_pullback = True
         else:
             day_rl = ((ltp - lo) / max(lo, 1.0)) * 100.0
-            if 0.6 <= day_rl <= 3.5 and (hi >= vwap * 0.995 or hi >= ema10 * 0.995):
+            if 0.5 <= day_rl <= 3.5 and (hi >= vwap * 0.995 or hi >= ema10 * 0.995):
                 matched_strats.append("🧲Rally-Reject")
                 matched_buckets.add("TREND")
                 bonus_prob += 5
@@ -9548,12 +9582,12 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         _rs20_v = float(row.get('RS_20D', 0.0) or 0.0)
         _sma50_v = float(row.get('SMA50', 0.0) or 0.0)
         _del_v = float(_del_map_5m.get(sym, 0.0) or 0.0)
-        if is_b and _ud_v >= 1.30 and _rs20_v > 0 and (_sma50_v <= 0 or ltp > _sma50_v) and (_acc_v >= 2 or _pp_v or _del_v >= 50.0) and bull_p >= 60.0:
+        if is_b and _ud_v >= 1.25 and _rs20_v > 0 and (_sma50_v <= 0 or ltp > _sma50_v) and (_acc_v >= 2 or _pp_v or _del_v >= 50.0) and bull_p >= 58.0:
             matched_strats.append("🏦Inst-Trend")
             matched_buckets.add("CATALYST")
             bonus_prob += 7
             has_breakout = True
-        elif is_s and _ud_v <= 0.78 and _rs20_v < -1.0 and (_sma50_v <= 0 or ltp < _sma50_v) and (_del_v == 0.0 or _del_v >= 40.0) and bear_p >= 60.0:
+        elif is_s and _ud_v <= 0.82 and _rs20_v < -0.5 and (_sma50_v <= 0 or ltp < _sma50_v) and (_del_v == 0.0 or _del_v >= 35.0) and bear_p >= 58.0:
             matched_strats.append("🏦Inst-Dump")
             matched_buckets.add("CATALYST")
             bonus_prob += 7
@@ -9561,7 +9595,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
 
         # 11. 🤖 All Moves (AI 70%+) [Bucket: BREAKOUT]
         _open_drv = (abs(op - lo) < ltp * 0.003) if is_b else (abs(op - hi) < ltp * 0.003)
-        _ai_move_prob = 25 + (20 if vol_x >= 1.2 else 0) + (30 if (bull_p if is_b else bear_p) >= 75 else 0) + (25 if _open_drv else 0)
+        _ai_move_prob = 25 + (20 if vol_x >= 1.15 else 0) + (30 if (bull_p if is_b else bear_p) >= 72 else 0) + (25 if _open_drv else 0)
         if _ai_move_prob >= 70:
             matched_strats.append("🤖All-Moves")
             matched_buckets.add("BREAKOUT")
@@ -9581,33 +9615,37 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             bonus_prob += 7
             has_breakout = True
 
-        # 14. 🔥 NSE Live OI Spurts (+8% Long/Short Buildup) [Bucket: CATALYST]
+        # 14. 🔥 NSE Live OI Spurts (Nifty50 >= 5% | Other F&O >= 8%) [Bucket: CATALYST]
         _oi_info = _oi_map_5m.get(sym)
         if _oi_info:
             _oi_pct = float(_oi_info.get("pct_oi", 0.0) or 0.0)
-            if _oi_pct >= 8.0 and vol_x >= 1.1:
-                if is_b and bull_p >= 58.0:
+            _oi_min = 5.0 if sym in NIFTY_50 else 8.0
+            if _oi_pct >= _oi_min and vol_x >= 1.1:
+                if is_b and bull_p >= 55.0:
                     matched_strats.append(f"🔥OI-Long(+{_oi_pct:.0f}%)")
                     matched_buckets.add("CATALYST")
                     bonus_prob += 8
                     has_breakout = True
-                elif is_s and bear_p >= 58.0:
+                elif is_s and bear_p >= 55.0:
                     matched_strats.append(f"🩸OI-Short(+{_oi_pct:.0f}%)")
                     matched_buckets.add("CATALYST")
                     bonus_prob += 8
                     has_breakout = True
+
         # --- FILTER 4: True Confluence (Must match >= 2 DIFFERENT Buckets) ---
         if len(matched_buckets) < 2 or len(matched_strats) < 2:
             continue
+        diag["buckets_ok"] += 1
 
         # Balanced Power Score (Caps Day_C at 2.2% + rewards VWAP proximity & Top Sector)
-        freshness_pts = 4.0 if vwap_dist_pct <= 0.75 else (2.0 if vwap_dist_pct <= 1.15 else 0.0)
-        pwr_score = 15.0 + (min(abs(day_c), 2.2) * 3.0) + (min(vol_x, 5.0) * 2.2) + freshness_pts + sec_bonus
+        freshness_pts = 4.0 if vwap_dist_pct <= 0.85 else (2.0 if vwap_dist_pct <= 1.35 else 0.0)
+        pwr_score = 16.0 + (min(abs(day_c), 2.2) * 3.0) + (min(vol_x, 5.0) * 2.2) + freshness_pts + sec_bonus
         order_flow_p = bull_p if is_b else bear_p
         bucket_bonus = 4 if len(matched_buckets) >= 3 else 0
-        raw_prob = int(min(99, round(56 + (pwr_score * 0.58) + bonus_prob + bucket_bonus + (4 if order_flow_p >= 75 else 0))))
-        if raw_prob < 85:
+        raw_prob = int(min(99, round(58 + (pwr_score * 0.58) + bonus_prob + bucket_bonus + (4 if order_flow_p >= 72 else 0))))
+        if raw_prob < 80:
             continue
+        diag["prob_ok"] += 1
 
         if sym in saved_locks:
             all_ranked.append({
@@ -9671,12 +9709,12 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             sl_p = round(opt_entry + risk_pts, 2)
             tg_p = round(min(opt_entry - (risk_pts * 2.2), lo if (opt_entry - lo) >= risk_pts * 1.4 else 999999), 2)
 
-        # --- FILTER 5: Daily Clean-Room Hurdle Check (>= 1.5x Risk space before SMA50/SMA200/52W) ---
+        # --- FILTER 5: Daily Clean-Room Hurdle Check (>= 1.0x Risk space before SMA50/SMA200/52W) ---
         _d_sma50 = float(row.get('SMA50', 0.0) or 0.0)
         _d_sma200 = float(row.get('SMA200', 0.0) or 0.0)
         _d_h52 = float(row.get('High52W', 0.0) or 0.0)
         _d_l52 = float(row.get('Low52W', 0.0) or 0.0)
-        min_clean_room = risk_pts * 1.5
+        min_clean_room = risk_pts * 1.0
         if is_b:
             _hurdles = [lv for lv in (_d_sma50, _d_sma200, _d_h52) if lv > opt_entry]
             if any((lv - opt_entry) < min_clean_room for lv in _hurdles):
@@ -9685,6 +9723,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             _hurdles = [lv for lv in (_d_sma50, _d_sma200, _d_l52) if 0 < lv < opt_entry]
             if any((opt_entry - lv) < min_clean_room for lv in _hurdles):
                 continue
+        diag["hurdle_ok"] += 1
 
         strats_disp = " + ".join(matched_strats[:3])
         rr_ratio = round(abs(tg_p - opt_entry) / max(abs(opt_entry - sl_p), 0.01), 1)
@@ -9720,6 +9759,9 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         new_top2.append(cand)
         if c_sec != "OTHER":
             used_secs.add(c_sec)
+
+    diag["picked"] = len(new_top2)
+    _SS['scan_5m_diag'] = diag
 
     if new_top2:
         for idx_n, nc in enumerate(new_top2):
@@ -9923,6 +9965,24 @@ def render_5m_alert_terminal(all_locked_alerts, df_all_stocks, chart_timeframe, 
             if pd.notna(d_parsed) and d_parsed.date() >= cutoff_dt:
                 raw_filtered.append(x)
         period_label = f"Last {days_back} Days ({cutoff_dt.strftime('%d-%b')} to {today_dt.strftime('%d-%b')})"
+
+    _dg = _SS.get('scan_5m_diag')
+    if _dg:
+        _dg_c1, _dg_c2 = st.columns([4.2, 0.8])
+        with _dg_c1:
+            st.markdown(
+                f"<div style='background:#161b22;border:1px solid #30363d;border-radius:6px;padding:4px 10px;font-size:11.5px;color:#c9d1d9;margin-bottom:6px;'>"
+                f"📡 <b>Last 5m Scan ({_dg['time']})</b> | {_dg['breadth']} &nbsp;→&nbsp; "
+                f"Movers: <b>{_dg['movers']}</b> → Dir/ATR: <b>{_dg['dir_ok']}</b> → Fuel/Sec: <b>{_dg['atr_ok']}</b> → "
+                f"5m Vol/EMA: <b>{_dg['vol_slope_ok']}</b> → 2+ Buckets: <b>{_dg['buckets_ok']}</b> → "
+                f"Prob≥80: <b>{_dg['prob_ok']}</b> → Clean-Room: <b>{_dg['hurdle_ok']}</b> → "
+                f"<b style='color:#3fb950;'>Picked: {_dg['picked']}</b></div>",
+                unsafe_allow_html=True
+            )
+        with _dg_c2:
+            if st.button("🔄 Scan Now", key="btn_force_5m_scan", width="stretch"):
+                _SS['last_5m_popup_slot'] = ""
+                st.rerun()
 
     if not raw_filtered:
         st.info("🔔 Ee period lo saved 5m alerts levu. Market open (10:00 AM – 2:00 PM) lo A+ setups dorikite automatic ga Google Sheet (Trading_DB -> 5m_Alerts_History) lo save avtayi.")
@@ -17204,7 +17264,7 @@ def render_live_ui():
 
         # 🔔 5-MIN CANDLE CLOSE AUTO POPUP CALCULATION (FRESH STOCKS FOR POPUP + ALL LOCKED FOR ALERT BUTTON)
         _now_ist_dt = now_ist()
-        _candle_slot_5m = f"{_now_ist_dt.strftime('%Y-%m-%d %H')}:{(_now_ist_dt.minute // 5) * 5:02d}_v2"
+        _candle_slot_5m = f"{_now_ist_dt.strftime('%Y-%m-%d %H')}:{(_now_ist_dt.minute // 5) * 5:02d}_v3"
         _scan_univ_df = df_all_stocks[df_all_stocks['T'].isin(set(NIFTY_50 + FNO_STOCKS + MIDCAP_150))]
 
         if _SS.get('last_5m_popup_slot') != _candle_slot_5m:
