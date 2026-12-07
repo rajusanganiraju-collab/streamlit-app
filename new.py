@@ -11419,7 +11419,7 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
                 except Exception:
                     pass
 
-    live_eval, latest_sess_dt = evaluate_all_ai_strategies_session(df_u, processed_charts, sniper_cached_res)
+    
     live_eval, latest_sess_dt = evaluate_all_ai_strategies_session(df_u, processed_charts, sniper_cached_res)
     if force_resave and live_eval and latest_sess_dt:
         _sync_ai_strat_to_sheet(latest_sess_dt, live_eval, force=True)
