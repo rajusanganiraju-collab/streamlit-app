@@ -2,12 +2,8 @@ name: 5m Intraday Scanner Bot
 
 on:
   schedule:
-    # 09:15 AM - 09:25 AM IST (03:45 - 03:55 UTC)
-    - cron: '45,50,55 3 * * 1-5'
-    # 09:30 AM - 03:25 PM IST (04:00 - 09:55 UTC)
-    - cron: '*/5 4-9 * * 1-5'
-    # 03:30 PM - 03:35 PM IST (10:00 - 10:05 UTC)
-    - cron: '0,5 10 * * 1-5'
+    # 09:30 AM - 03:20 PM IST (04:00 - 09:50 UTC) Mon-Fri
+    - cron: '*/10 4-9 * * 1-5'
   workflow_dispatch:
 
 jobs:
