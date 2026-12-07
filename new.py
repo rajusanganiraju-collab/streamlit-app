@@ -11240,7 +11240,6 @@ def fetch_5m_for_specific_date(tkrs_tuple, target_date_str):
     return out
 
 
-def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, sniper_cached_res, view_mode="Heat Map", show_crosshair=False, show_vol=False):
 def _reconcile_ai_strat_open_rows(combined_map, processed_charts):
     """Google Sheet lo 'LIVE' ga stuck ayina trades annitini 5m candles (up to 3:15 PM) tho check chesi TGT / SL / EOD ga resolve & sync chestundi."""
     if not combined_map:
@@ -11354,6 +11353,7 @@ def _reconcile_ai_strat_open_rows(combined_map, processed_charts):
     for dt_s, upd_list in resolved_by_date.items():
         if upd_list:
             _sync_ai_strat_to_sheet(dt_s, upd_list)
+def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, sniper_cached_res, view_mode="Heat Map", show_crosshair=False, show_vol=False):
     """5m Alert Terminal style lo AI Predictions Strategies anni SL/TGT/Profitability Tables & Charts."""
     # 1-click single row delete handler
     if "del_ai_row" in st.query_params:
