@@ -11241,6 +11241,119 @@ def fetch_5m_for_specific_date(tkrs_tuple, target_date_str):
 
 
 def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, sniper_cached_res, view_mode="Heat Map", show_crosshair=False, show_vol=False):
+def _reconcile_ai_strat_open_rows(combined_map, processed_charts):
+    """Google Sheet lo 'LIVE' ga stuck ayina trades annitini 5m candles (up to 3:15 PM) tho check chesi TGT / SL / EOD ga resolve & sync chestundi."""
+    if not combined_map:
+        return
+    today_str = now_ist().strftime("%Y-%m-%d")
+    mkt_open_now = is_market_open()
+    past_315 = now_ist().time() >= dt_time(15, 15)
+
+    open_keys = []
+    missing_by_date = {}
+    for k, rec in combined_map.items():
+        oc_u = str(rec.get("Outcome", "") or "").upper().strip()
+        st_u = str(rec.get("Status", "") or "").upper().strip()
+        if (oc_u in ("TGT", "SL", "EOD")) or ("TGT HIT" in st_u) or ("SL HIT" in st_u) or ("EOD CLOSE" in st_u):
+            continue
+        open_keys.append(k)
+        dt_s = str(rec.get("Date", "")).strip()[:10]
+        ft = f"{str(rec.get('Symbol', '')).upper().strip()}.NS"
+        df_ex = processed_charts.get(ft)
+        has_dt = (
+            df_ex is not None and not df_ex.empty
+            and isinstance(df_ex.index, pd.DatetimeIndex)
+            and (df_ex.index.strftime("%Y-%m-%d") == dt_s).any()
+        )
+        if not has_dt and dt_s:
+            missing_by_date.setdefault(dt_s, set()).add(ft)
+
+    if not open_keys:
+        return
+
+    extra_by_date = {}
+    for dt_s, fts_set in missing_by_date.items():
+        extra_by_date[dt_s] = fetch_5m_for_specific_date(tuple(sorted(fts_set)), dt_s)
+
+    resolved_by_date = {}
+    for k in open_keys:
+        rec = combined_map[k]
+        dt_s = str(rec.get("Date", "")).strip()[:10]
+        sym = str(rec.get("Symbol", "")).upper().strip()
+        ft = f"{sym}.NS"
+        ent = float(rec.get("Entry", 0) or 0)
+        sl_p = float(rec.get("SL", 0) or 0)
+        tgt_p = float(rec.get("Target", 0) or 0)
+        if ent <= 0 or sl_p <= 0 or tgt_p <= 0:
+            continue
+
+        df_5m = processed_charts.get(ft)
+        if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex) or not (df_5m.index.strftime("%Y-%m-%d") == dt_s).any():
+            df_5m = extra_by_date.get(dt_s, {}).get(ft)
+        if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex):
+            continue
+
+        d_day = df_5m[df_5m.index.strftime("%Y-%m-%d") == dt_s]
+        if d_day.empty:
+            continue
+
+        sig_mins = 600  # default 10:00 AM
+        sig_tm_str = str(rec.get("Signal_Time", "") or "").strip()
+        if sig_tm_str:
+            try:
+                tp_s = pd.to_datetime(sig_tm_str, format="%I:%M %p")
+                sig_mins = tp_s.hour * 60 + tp_s.minute
+            except Exception:
+                try:
+                    tp_s = pd.to_datetime(sig_tm_str)
+                    sig_mins = tp_s.hour * 60 + tp_s.minute
+                except Exception:
+                    pass
+
+        bar_mins = d_day.index.hour * 60 + d_day.index.minute
+        d_post = d_day[(bar_mins > sig_mins) & (bar_mins <= 915)]
+        if d_post.empty:
+            d_post = d_day[bar_mins >= sig_mins]
+
+        is_b = str(rec.get("Side", "BUY")).upper().strip() == "BUY"
+        t_ts, s_ts = None, None
+        if not d_post.empty:
+            t_bars = d_post[d_post["High"] >= tgt_p] if is_b else d_post[d_post["Low"] <= tgt_p]
+            s_bars = d_post[d_post["Low"] <= sl_p] if is_b else d_post[d_post["High"] >= sl_p]
+            if not t_bars.empty:
+                t_ts = t_bars.index[0]
+            if not s_bars.empty:
+                s_ts = s_bars.index[0]
+
+        is_day_closed = (dt_s < today_str) or (not mkt_open_now) or past_315
+        eod_p = round(float(d_post["Close"].iloc[-1]) if not d_post.empty else float(d_day["Close"].iloc[-1]), 2)
+
+        old_oc = str(rec.get("Outcome", "")).upper().strip()
+        if t_ts is not None and (s_ts is None or t_ts <= s_ts):
+            new_oc, exit_p = "TGT", tgt_p
+            new_st = f"🎯 TGT HIT ({pd.Timestamp(t_ts).strftime('%I:%M %p')})"
+        elif s_ts is not None:
+            new_oc, exit_p = "SL", sl_p
+            new_st = f"🛑 SL HIT ({pd.Timestamp(s_ts).strftime('%I:%M %p')})"
+        elif is_day_closed:
+            new_oc, exit_p = "EOD", eod_p
+            new_st = "🔒 EOD CLOSE"
+        else:
+            new_oc, exit_p = "LIVE", eod_p
+            new_st = "🟢 LIVE" if is_b else "🔴 LIVE"
+
+        pnl_pct = round((((exit_p - ent) / ent) * 100.0) if is_b else (((ent - exit_p) / ent) * 100.0), 2)
+        rec["Exit_Price"] = round(exit_p, 2)
+        rec["Status"] = new_st
+        rec["Outcome"] = new_oc
+        rec["PnL_Pct"] = pnl_pct
+
+        if new_oc != old_oc or new_oc in ("TGT", "SL", "EOD"):
+            resolved_by_date.setdefault(dt_s, []).append(rec)
+
+    for dt_s, upd_list in resolved_by_date.items():
+        if upd_list:
+            _sync_ai_strat_to_sheet(dt_s, upd_list)
     """5m Alert Terminal style lo AI Predictions Strategies anni SL/TGT/Profitability Tables & Charts."""
     # 1-click single row delete handler
     if "del_ai_row" in st.query_params:
@@ -11344,6 +11457,8 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         if k_rec not in combined_map:
             combined_map[k_rec] = rec
 
+    
+    _reconcile_ai_strat_open_rows(combined_map, processed_charts)
     all_recs = list(combined_map.values())
     if not all_recs:
         st.info("ℹ️ Prastutam AI Predictions strategies lo evaluate cheyadaniki 5m signals levu (10:00 AM – 2:00 PM window lo signals generate avtayi).")
@@ -11412,7 +11527,33 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         d_r["_net"] = net_rs
         norm_recs.append(d_r)
 
-    # Top KPI Strip
+    def _render_ai_kpi_strip(recs_list, lbl_title, lbl_sub):
+        _tn = len(recs_list)
+        _tgt = sum(1 for x in recs_list if x["Outcome"] == "TGT" or "TGT HIT" in x["Status"])
+        _sl = sum(1 for x in recs_list if x["Outcome"] == "SL" or "SL HIT" in x["Status"])
+        _eod = sum(1 for x in recs_list if x["Outcome"] == "EOD")
+        _lv = max(0, _tn - _tgt - _sl - _eod)
+        _cl = _tgt + _sl
+        _wr = (_tgt / _cl * 100.0) if _cl > 0 else 0.0
+        _gr = sum(x["_gross"] for x in recs_list)
+        _cg = sum(x["_charges"] for x in recs_list)
+        _nt = sum(x["_net"] for x in recs_list)
+        _gp = sum(x["_net"] for x in recs_list if x["_net"] > 0)
+        _gl = abs(sum(x["_net"] for x in recs_list if x["_net"] < 0))
+        _pf = round(_gp / _gl, 2) if _gl > 0 else (9.99 if _gp > 0 else 0.0)
+
+        _k1, _k2, _k3, _k4, _k5 = st.columns(5)
+        _k1.metric(lbl_title, f"{_tn}", delta=lbl_sub)
+        _k2.metric("🎯 Target Hit", f"{_tgt}", delta=f"Win Rate: {_wr:.0f}%" if _cl > 0 else "Running")
+        _k3.metric("🛑 SL Hit", f"{_sl}", delta=f"Profit Factor: {_pf:.2f}x")
+        _k4.metric("🔒 EOD / ⚡ Live", f"{_eod} / {_lv}")
+        _k5.metric(
+            "💰 Net P&L (After Charges)",
+            f"₹{_nt:+,.0f}",
+            delta=f"Gross: ₹{_gr:+,.0f} | Fees: -₹{_cg:,.0f}"
+        )
+
+    # Overall stats (used in Heat Map charts & Leaderboard total row)
     tot_n = len(norm_recs)
     tgt_n = sum(1 for x in norm_recs if x["Outcome"] == "TGT" or "TGT HIT" in x["Status"])
     sl_n = sum(1 for x in norm_recs if x["Outcome"] == "SL" or "SL HIT" in x["Status"])
@@ -11426,17 +11567,6 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
     gp_all = sum(x["_net"] for x in norm_recs if x["_net"] > 0)
     gl_all = abs(sum(x["_net"] for x in norm_recs if x["_net"] < 0))
     pf_all = round(gp_all / gl_all, 2) if gl_all > 0 else (9.99 if gp_all > 0 else 0.0)
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("⚡ Total Strategy Signals", f"{tot_n}", delta=f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
-    k2.metric("🎯 Target Hit", f"{tgt_n}", delta=f"Win Rate: {wr_all:.0f}%" if cl_n > 0 else "Running")
-    k3.metric("🛑 SL Hit", f"{sl_n}", delta=f"Profit Factor: {pf_all:.2f}x")
-    k4.metric("🔒 EOD / ⚡ Live", f"{eod_n} / {live_n}")
-    k5.metric(
-        "💰 Net P&L (After Charges)",
-        f"₹{tot_net:+,.0f}",
-        delta=f"Gross: ₹{tot_gross:+,.0f} | Fees: -₹{tot_chg:,.0f}"
-    )
 
     # Aggregate Strategy-Wise Leaderboard
     st_map = {}
@@ -11471,8 +11601,9 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         strat_rows.append(g)
 
     strat_rows.sort(key=lambda r: (r["Net"], r["WinRate"], r["TGT"]), reverse=True)
+
     # =========================================================
-    # 📈 MODE 1A: CHART VIEW (EXACT LOCKED BUY / SL / TGT FROM GOOGLE SHEET)
+    # 📈 MODE 1A: CHART VIEW (SELECTED STRATEGY KPI + LOCKED CHARTS)
     # =========================================================
     if view_mode == "Chart 📈":
         _ch_dates = sorted(list(set(x["Date"] for x in norm_recs)), reverse=True)
@@ -11500,6 +11631,21 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             ch_limit = st.selectbox("Limit", [16, 24, 36, 48, 80], index=1, format_func=lambda n: f"Top {n}", key="ai_an_ch_lim")
 
         _dates_to_show = _ch_dates if str(chart_date).startswith("📅 All Dates") else [str(chart_date).strip()[:10]]
+
+        # Selected Strategy KPI Strip (Shows exact Stocks, TGT Hit, SL Hit, EOD/Live & Net P&L for chosen Strategy)
+        _kpi_pool = [x for x in norm_recs if x["Date"] in _dates_to_show]
+        if ch_strat != "All Strategies (Unique Stocks)":
+            _kpi_pool = [x for x in _kpi_pool if x["Strategy"] == ch_strat]
+            _kpi_title = f"⚡ {ch_strat}"
+            _kpi_sub = f"Side: {ch_side}"
+        else:
+            _kpi_title = "⚡ All Strategies Signals"
+            _kpi_sub = f"{len(set(x['Strategy'] for x in _kpi_pool))} Strategies"
+        if ch_side == "🟢 BUY":
+            _kpi_pool = [x for x in _kpi_pool if x["Side"] == "BUY"]
+        elif ch_side == "🔴 SELL":
+            _kpi_pool = [x for x in _kpi_pool if x["Side"] == "SELL"]
+        _render_ai_kpi_strip(_kpi_pool, _kpi_title, _kpi_sub)
         lu_all = df_all_stocks.drop_duplicates(subset=["T"]).set_index("T").to_dict("index") if (df_all_stocks is not None and not df_all_stocks.empty) else {}
         total_rendered = 0
 
@@ -11626,7 +11772,7 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         if total_rendered == 0:
             st.warning("⚠️ Selected filter / date ki 5m candle data dorkaledu (yfinance 5m history usually last ~55–60 rojulu matrame untundi).")
         return
-
+    _render_ai_kpi_strip(norm_recs, "⚡ Total Strategy Signals", f"{len(set(x['Strategy'] for x in norm_recs))} Strategies")
     # =========================================================
     # 📊 ROW 1 CHARTS: STRATEGY NET P&L + TGT vs SL + OUTCOMES DONUT
     # =========================================================
