@@ -749,7 +749,7 @@ def run_bot():
 
         min_buy_move = max(1.0, nifty_day_c * 1.25) if nifty_day_c > 0 else 1.0
         min_sell_move = min(-1.0, nifty_day_c * 1.25) if nifty_day_c < 0 else -1.0
-        min_vol_x = 1.8 if now_t <= dt_time(10, 45) else 1.35
+        min_vol_x = 1.4 if now_t <= dt_time(10, 45) else 1.25
         is_morning = now_t <= dt_time(11, 30)
         is_lunch = dt_time(11, 30) <= now_t <= dt_time(13, 15)
 
@@ -839,9 +839,10 @@ def run_bot():
             if (is_b and sec_avg < -0.15) or (is_s and sec_avg > 0.15):
                 continue
             sec_bonus = 4.0 if ((is_b and sec in top_bull_secs) or (is_s and sec in top_bear_secs)) else 0.0
-            if "Volume" in td.columns:
-                v12 = float(td["Volume"].tail(12).mean())
-                if v12 <= 0 or float(td["Volume"].iloc[-1]) < v12 * 1.15:
+            if "Volume" in d5.columns and len(d5) >= 5:
+                v_med = float(d5["Volume"].iloc[:-1].tail(20).median())
+                recent_v = float(td["Volume"].iloc[-2:].max()) if len(td) >= 2 else float(td["Volume"].iloc[-1])
+                if v_med <= 0 or recent_v < (v_med * 1.10):
                     continue
 
             ema_s = td["EMA_10"]
@@ -929,7 +930,7 @@ def run_bot():
             fresh_pts = 4.0 if vwap_dist_pct <= 0.75 else (2.0 if vwap_dist_pct <= 1.15 else 0.0)
             pwr_score = 15.0 + (min(abs(day_c), 2.2) * 3.0) + (min(vol_x, 5.0) * 2.2) + fresh_pts + sec_bonus
             raw_prob = int(min(99, round(56 + (pwr_score * 0.58) + bonus_prob + (4 if len(buckets) >= 3 else 0) + (4 if (bull_p if is_b else bear_p) >= 75 else 0))))
-            if raw_prob < 90:
+            if raw_prob < 85:
                 continue
 
             # Optimal Entry, SL & Target
