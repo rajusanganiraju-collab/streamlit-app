@@ -8790,14 +8790,14 @@ def apply_locked_zone_to_ai_minichart(fig, df_chart, sym, side="BUY", strat_name
             if is_b:
                 z_low = round(min(vw, em) - (0.20 * atr), 2)
                 z_high = round(max(vw, em) + (0.35 * atr), 2)
-                entry_p = round(ltp_sig, 2) if (is_breakout or attempt_no > 1 or ltp_sig <= z_high) else round(max(vw, em), 2)
+                entry_p = round(ltp_sig, 2)
                 risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
                 sl_p = round(entry_p - risk, 2)
                 tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
             else:
                 z_low = round(min(vw, em) - (0.35 * atr), 2)
                 z_high = round(max(vw, em) + (0.20 * atr), 2)
-                entry_p = round(ltp_sig, 2) if (is_breakout or attempt_no > 1 or ltp_sig >= z_low) else round(min(vw, em), 2)
+                entry_p = round(ltp_sig, 2)
                 risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
                 sl_p = round(entry_p + risk, 2)
                 tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
@@ -10869,19 +10869,15 @@ def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0):
     atr = max(float(atr_s.iloc[sig_idx]), ltp_sig * 0.003)
     hi_till = float(d_sig["High"].iloc[:sig_idx + 1].max())
     lo_till = float(d_sig["Low"].iloc[:sig_idx + 1].min())
-    is_bo = any(k in strat_u for k in ("ORB", "1-HR", "NR7", "GAP", "PDH", "PDL", "TREND", "CVD", "SNIPER", "VWAP"))
-
     if is_b:
         z_low = round(min(vw, em) - (0.20 * atr), 2)
-        z_high = round(max(vw, em) + (0.35 * atr), 2)
-        entry_p = round(ltp_sig, 2) if (is_bo or ltp_sig <= z_high) else round(max(vw, em), 2)
+        entry_p = round(ltp_sig, 2)
         risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
         sl_p = round(entry_p - risk, 2)
         tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
     else:
-        z_low = round(min(vw, em) - (0.35 * atr), 2)
         z_high = round(max(vw, em) + (0.20 * atr), 2)
-        entry_p = round(ltp_sig, 2) if (is_bo or ltp_sig >= z_low) else round(min(vw, em), 2)
+        entry_p = round(ltp_sig, 2)
         risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
         sl_p = round(entry_p + risk, 2)
         tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
@@ -11397,10 +11393,11 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             label_visibility="collapsed"
         )
     with c_top5:
-        if st.button("🔄 Refresh & Save", key="ai_an_force_btn", width="stretch"):
+        force_resave = st.button("🔄 Refresh & Save", key="ai_an_force_btn", width="stretch")
+        if force_resave:
             _SS["ai_strat_sheet_sig"] = None
+            _SS.pop("ai_strat_deleted_dates", None)
             load_ai_strat_history.clear()
-            st.toast("✅ AI Strategy Stats synced to Google Sheet!", icon="📊")
 
     # Select universe & ensure 5m data is loaded
     if univ_pick == "Mid Cap 150":
@@ -11423,6 +11420,10 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
                     pass
 
     live_eval, latest_sess_dt = evaluate_all_ai_strategies_session(df_u, processed_charts, sniper_cached_res)
+    live_eval, latest_sess_dt = evaluate_all_ai_strategies_session(df_u, processed_charts, sniper_cached_res)
+    if force_resave and live_eval and latest_sess_dt:
+        _sync_ai_strat_to_sheet(latest_sess_dt, live_eval, force=True)
+        st.toast("✅ AI Strategy Stats recalculated & saved to Google Sheet!", icon="📊")
     df_hist = load_ai_strat_history()
 
     # Merge historical Google Sheet records + live evaluated session records
