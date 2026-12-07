@@ -9262,7 +9262,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
 
     min_buy_move = max(1.0, nifty_day_c * 1.25) if nifty_day_c > 0 else 1.0
     min_sell_move = min(-1.0, nifty_day_c * 1.25) if nifty_day_c < 0 else -1.0
-    min_vol_x = 1.8 if now_t <= dt_time(10, 45) else 1.35
+    min_vol_x = 1.4 if now_t <= dt_time(10, 45) else 1.35
 
     df_u = df_u_all[(df_u_all['Day_C'].abs() >= 1.0) & (df_u_all['VolX'] >= min_vol_x)].copy()
     if df_u.empty:
@@ -9390,9 +9390,10 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
             continue
         sec_bonus = 4.0 if ((is_b and stock_sec in _top_bull_secs) or (is_s and stock_sec in _top_bear_secs)) else 0.0
 
-        if 'Volume' in td_5m.columns:
-            _v_avg12 = float(td_5m['Volume'].tail(12).mean())
-            if _v_avg12 <= 0 or float(td_5m['Volume'].iloc[-1]) < (_v_avg12 * 1.15):
+        if 'Volume' in df_5m.columns and len(df_5m) >= 5:
+            _v_med = float(df_5m['Volume'].iloc[:-1].tail(20).median())
+            _recent_v = float(td_5m['Volume'].iloc[-2:].max()) if len(td_5m) >= 2 else float(td_5m['Volume'].iloc[-1])
+            if _v_med <= 0 or _recent_v < (_v_med * 1.10):
                 continue
 
         _ema_s = td_5m['EMA_10'] if 'EMA_10' in td_5m.columns else td_5m['Close'].ewm(span=10, adjust=False).mean()
@@ -9605,7 +9606,7 @@ def scan_all_strategies_top2_90pct(df_universe, processed_charts, sniper_cached_
         order_flow_p = bull_p if is_b else bear_p
         bucket_bonus = 4 if len(matched_buckets) >= 3 else 0
         raw_prob = int(min(99, round(56 + (pwr_score * 0.58) + bonus_prob + bucket_bonus + (4 if order_flow_p >= 75 else 0))))
-        if raw_prob < 90:
+        if raw_prob < 85:
             continue
 
         if sym in saved_locks:
