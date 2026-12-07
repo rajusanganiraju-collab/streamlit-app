@@ -17858,10 +17858,16 @@ def render_live_ui():
                 }}
 
                 // 3. Top Header News Ticker + F&O Top 5 Gainers/Losers Hover 5m Mini-Chart Popup
-                if (!parentDoc.getElementById('fno-gl-style')) {{
+                if (!parentDoc.getElementById('fno-gl-style-v2')) {{
+                    const oldSt = parentDoc.getElementById('fno-gl-style');
+                    if (oldSt) oldSt.remove();
                     const glSt = parentDoc.createElement('style');
-                    glSt.id = 'fno-gl-style';
+                    glSt.id = 'fno-gl-style-v2';
                     glSt.textContent = `
+                        #top-header-news-bar {{
+                            z-index: 2147483640 !important;
+                            pointer-events: auto !important;
+                        }}
                         .fno-gl-lbl-g {{
                             color: #4ade80; font-weight: 800; font-size: 11px;
                             padding: 1px 6px; background: rgba(34,197,94,0.16);
@@ -17881,6 +17887,10 @@ def render_live_ui():
                             line-height: 20px; vertical-align: middle;
                             text-decoration: none !important; cursor: pointer;
                             transition: background 0.12s;
+                            pointer-events: auto !important;
+                        }}
+                        .fno-gl-chip * {{
+                            pointer-events: none;
                         }}
                         .fno-gl-chip.gl-up {{
                             background: rgba(34,197,94,0.18); color: #86efac !important;
@@ -17897,17 +17907,17 @@ def render_live_ui():
                             background: #dc2626; color: #ffffff !important; border-color: #f87171;
                         }}
                         #fno-gl-hover-popup {{
-                            position: fixed;
+                            position: fixed !important;
                             display: none;
                             width: 365px;
                             max-width: 92vw;
-                            z-index: 9999999;
+                            z-index: 2147483647 !important;
                             background: #0b0e14;
                             border: 1.5px solid #38bdf8;
                             border-radius: 9px;
                             padding: 2px;
                             box-shadow: 0 12px 32px rgba(0, 0, 0, 0.92);
-                            pointer-events: auto;
+                            pointer-events: auto !important;
                         }}
                     `;
                     parentDoc.head.appendChild(glSt);
@@ -17934,71 +17944,78 @@ def render_live_ui():
                     }}
                 }}
 
-                let glPop = parentDoc.getElementById('fno-gl-hover-popup');
-                if (!glPop) {{
-                    glPop = parentDoc.createElement('div');
-                    glPop.id = 'fno-gl-hover-popup';
-                    parentDoc.body.appendChild(glPop);
-                }}
+                // Main-Window Hover Engine (30s refresh lo iframe destroy ayina kuda safe ga pani chestundi)
+                if (!parentDoc.getElementById('fno-gl-hover-engine-v2')) {{
+                    const hSc = parentDoc.createElement('script');
+                    hSc.id = 'fno-gl-hover-engine-v2';
+                    hSc.textContent = '(' + (function() {{
+                        let hideTimer = null;
 
-                if (!parentWin._fnoGlBound) {{
-                    parentWin._fnoGlBound = true;
-                    let hideGlTimer = null;
-
-                    const showGlPopup = (chipEl) => {{
-                        if (hideGlTimer) {{ clearTimeout(hideGlTimer); hideGlTimer = null; }}
-                        const sym = chipEl.getAttribute('data-sym');
-                        const chartHtml = (parentWin._fnoGlCharts || {{}})[sym];
-                        if (!chartHtml) return;
-                        parentWin._glHoverActive = true;
-                        const pop = parentDoc.getElementById('fno-gl-hover-popup');
-                        const flEl = parentDoc.getElementById('flash-ticker-el');
-                        if (flEl) flEl.style.animationPlayState = 'paused';
-                        if (!pop) return;
-                        pop.innerHTML = chartHtml;
-                        const rect = chipEl.getBoundingClientRect();
-                        const popW = Math.min(365, parentWin.innerWidth * 0.92);
-                        const leftPos = Math.max(8, Math.min(rect.left, parentWin.innerWidth - popW - 10));
-                        pop.style.left = leftPos + 'px';
-                        pop.style.top = (rect.bottom + 4) + 'px';
-                        pop.style.display = 'block';
-                    }};
-
-                    const scheduleHideGl = () => {{
-                        if (hideGlTimer) clearTimeout(hideGlTimer);
-                        hideGlTimer = setTimeout(() => {{
-                            parentWin._glHoverActive = false;
-                            const pop = parentDoc.getElementById('fno-gl-hover-popup');
-                            const flEl = parentDoc.getElementById('flash-ticker-el');
-                            if (pop) pop.style.display = 'none';
-                            if (flEl) flEl.style.animationPlayState = '';
-                        }}, 220);
-                    }};
-
-                    parentDoc.addEventListener('mouseover', (e) => {{
-                        const chip = e.target && e.target.closest ? e.target.closest('.fno-gl-chip') : null;
-                        if (chip) {{
-                            showGlPopup(chip);
-                            return;
+                        function getPop() {{
+                            let p = document.getElementById('fno-gl-hover-popup');
+                            if (!p) {{
+                                p = document.createElement('div');
+                                p.id = 'fno-gl-hover-popup';
+                                document.body.appendChild(p);
+                            }}
+                            return p;
                         }}
-                        const inPop = e.target && e.target.closest ? e.target.closest('#fno-gl-hover-popup') : null;
-                        if (inPop && hideGlTimer) {{
-                            clearTimeout(hideGlTimer);
-                            hideGlTimer = null;
-                        }}
-                    }});
 
-                    parentDoc.addEventListener('mouseout', (e) => {{
-                        const chip = e.target && e.target.closest ? e.target.closest('.fno-gl-chip') : null;
-                        const inPop = e.target && e.target.closest ? e.target.closest('#fno-gl-hover-popup') : null;
-                        if (chip || inPop) {{
-                            const rel = e.relatedTarget;
-                            if (rel && rel.closest && (rel.closest('.fno-gl-chip') || rel.closest('#fno-gl-hover-popup'))) {{
+                        function showPop(chipEl) {{
+                            if (hideTimer) {{ clearTimeout(hideTimer); hideTimer = null; }}
+                            const sym = (chipEl.getAttribute('data-sym') || '').trim();
+                            const chartHtml = (window._fnoGlCharts || {{}})[sym];
+                            if (!chartHtml) return;
+                            window._glHoverActive = true;
+                            const flEl = document.getElementById('flash-ticker-el');
+                            if (flEl) flEl.style.animationPlayState = 'paused';
+                            const pop = getPop();
+                            pop.innerHTML = chartHtml;
+                            const rect = chipEl.getBoundingClientRect();
+                            const popW = Math.min(365, window.innerWidth * 0.92);
+                            const leftPos = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 10));
+                            pop.style.left = leftPos + 'px';
+                            pop.style.top = (rect.bottom + 4) + 'px';
+                            pop.style.setProperty('display', 'block', 'important');
+                        }}
+
+                        function scheduleHide() {{
+                            if (hideTimer) clearTimeout(hideTimer);
+                            hideTimer = setTimeout(function() {{
+                                window._glHoverActive = false;
+                                const pop = document.getElementById('fno-gl-hover-popup');
+                                const flEl = document.getElementById('flash-ticker-el');
+                                if (pop) pop.style.setProperty('display', 'none', 'important');
+                                if (flEl) flEl.style.animationPlayState = '';
+                            }}, 240);
+                        }}
+
+                        document.addEventListener('mouseover', function(e) {{
+                            const tgt = e.target && e.target.nodeType === 1 ? e.target : (e.target ? e.target.parentElement : null);
+                            if (!tgt || !tgt.closest) return;
+                            const chip = tgt.closest('.fno-gl-chip');
+                            if (chip) {{
+                                showPop(chip);
                                 return;
                             }}
-                            scheduleHideGl();
-                        }}
-                    }});
+                            if (tgt.closest('#fno-gl-hover-popup')) {{
+                                if (hideTimer) {{ clearTimeout(hideTimer); hideTimer = null; }}
+                            }}
+                        }}, true);
+
+                        document.addEventListener('mouseout', function(e) {{
+                            const tgt = e.target && e.target.nodeType === 1 ? e.target : (e.target ? e.target.parentElement : null);
+                            if (!tgt || !tgt.closest) return;
+                            if (tgt.closest('.fno-gl-chip') || tgt.closest('#fno-gl-hover-popup')) {{
+                                const rel = e.relatedTarget && e.relatedTarget.nodeType === 1 ? e.relatedTarget : (e.relatedTarget ? e.relatedTarget.parentElement : null);
+                                if (rel && rel.closest && (rel.closest('.fno-gl-chip') || rel.closest('#fno-gl-hover-popup'))) {{
+                                    return;
+                                }}
+                                scheduleHide();
+                            }}
+                        }}, true);
+                    }}).toString() + ')();';
+                    parentDoc.head.appendChild(hSc);
                 }}
 
                 // 4. Right 20% Panel Toggle Logic
