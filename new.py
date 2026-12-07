@@ -7381,7 +7381,288 @@ def _build_closed_trade_hover_svg(sym, df_d, buy_p, sell_p, buy_date_str, sell_d
         + "</svg></div>"
     )
 
+def _to_clean_float(series):
+    """Google Sheets nundi vache commas/currency strings ni clean float ga marchutundi."""
+    return pd.to_numeric(
+        series.astype(str).str.replace(r"[₹,\s%]", "", regex=True),
+        errors="coerce"
+    ).fillna(0.0)
 
+
+def _estimate_trade_charges(buy_p, sell_p, qty, is_intraday, delivery_brok_per_order=0.0):
+    """
+    Approx Indian Equity Charges (Discount broker typical rates — avasaram aithe ikkade marchukovachu):
+      • Delivery: ₹0 brok (default), 0.1% STT both sides, ~0.00307% NSE+SEBI, 0.015% buy stamp, ~₹15.93 DP/sell, 18% GST
+      • Intraday: min(₹20, 0.03%) per leg, 0.025% STT sell side, ~0.00307% NSE+SEBI, 0.003% buy stamp, 18% GST
+    """
+    if buy_p <= 0 or sell_p <= 0 or qty <= 0:
+        return 0.0
+    buy_val = buy_p * qty
+    sell_val = sell_p * qty
+    turnover = buy_val + sell_val
+    exch_sebi = turnover * 0.0000307  # NSE txn (~0.00297%) + SEBI (0.0001%)
+
+    if is_intraday:
+        brok = min(20.0, buy_val * 0.0003) + min(20.0, sell_val * 0.0003)
+        stt = sell_val * 0.00025
+        stamp = buy_val * 0.00003
+        dp = 0.0
+    else:
+        brok = delivery_brok_per_order * 2.0
+        stt = turnover * 0.001
+        stamp = buy_val * 0.00015
+        dp = 15.93  # ~₹13.50 + 18% GST CDSL DP charge per sell tx
+
+    gst = 0.18 * (brok + exch_sebi)
+    return round(brok + stt + exch_sebi + stamp + gst + dp, 2)
+
+
+def compute_closed_trades_metrics(df_closed, delivery_brok_per_order=0.0):
+    """TradeBook dataframe nundi complete trading journal metrics calculate chestundi."""
+    if df_closed is None or df_closed.empty:
+        return None
+
+    df = df_closed.copy()
+    df = df[df.get("Symbol", pd.Series(dtype=str)).astype(str).str.strip().ne("")].copy()
+    if df.empty:
+        return None
+
+    df["_qty"] = _to_clean_float(df["Quantity"]) if "Quantity" in df.columns else 0.0
+    df["_bp"] = _to_clean_float(df["Buy_Price"]) if "Buy_Price" in df.columns else 0.0
+    df["_sp"] = _to_clean_float(df["Sell_Price"]) if "Sell_Price" in df.columns else 0.0
+    df["_pnl"] = _to_clean_float(df["PnL_Rs"]) if "PnL_Rs" in df.columns else (df["_sp"] - df["_bp"]) * df["_qty"]
+
+    # PnL_Rs zero/blank ga unna buy/sell/qty unte auto-fill
+    zero_mask = (df["_pnl"] == 0) & (df["_bp"] > 0) & (df["_sp"] > 0) & (df["_qty"] > 0)
+    df.loc[zero_mask, "_pnl"] = (df.loc[zero_mask, "_sp"] - df.loc[zero_mask, "_bp"]) * df.loc[zero_mask, "_qty"]
+
+    df["_pct"] = np.where(df["_bp"] > 0, ((df["_sp"] - df["_bp"]) / df["_bp"]) * 100.0, 0.0)
+    df["_bdt"] = pd.to_datetime(df.get("Buy_Date", "-"), errors="coerce")
+    df["_sdt"] = pd.to_datetime(df.get("Sell_Date", "-"), errors="coerce")
+    df["_is_intra"] = df["_bdt"].notna() & df["_sdt"].notna() & (df["_bdt"].dt.date == df["_sdt"].dt.date)
+
+    df["_charges"] = [
+        _estimate_trade_charges(bp, sp, q, intra, delivery_brok_per_order)
+        for bp, sp, q, intra in zip(df["_bp"], df["_sp"], df["_qty"], df["_is_intra"])
+    ]
+    df["_net_pnl"] = df["_pnl"] - df["_charges"]
+
+    # Chronological order for accurate Equity Curve & Max Drawdown
+    df["_ord"] = range(len(df))
+    df = df.sort_values(by=["_sdt", "_ord"], ascending=[True, True], na_position="first").reset_index(drop=True)
+
+    total_trades = len(df)
+    wins = df[df["_pnl"] > 0]
+    losses = df[df["_pnl"] < 0]
+    n_wins = len(wins)
+    n_losses = len(losses)
+    n_be = total_trades - n_wins - n_losses
+
+    win_rate = (n_wins / total_trades * 100.0) if total_trades > 0 else 0.0
+    gross_profit = float(wins["_pnl"].sum())
+    gross_loss = float(losses["_pnl"].sum())  # negative or 0
+    gross_pnl = float(df["_pnl"].sum())
+    total_charges = float(df["_charges"].sum())
+    net_pnl = gross_pnl - total_charges
+
+    profit_factor = (gross_profit / abs(gross_loss)) if gross_loss < 0 else (float("inf") if gross_profit > 0 else 0.0)
+    avg_win = float(wins["_pnl"].mean()) if n_wins > 0 else 0.0
+    avg_loss = abs(float(losses["_pnl"].mean())) if n_losses > 0 else 0.0
+    avg_win_pct = float(wins["_pct"].mean()) if n_wins > 0 else 0.0
+    avg_loss_pct = abs(float(losses["_pct"].mean())) if n_losses > 0 else 0.0
+    r_multiple = (avg_win / avg_loss) if avg_loss > 0 else (float("inf") if avg_win > 0 else 0.0)
+
+    # Expectancy per trade (₹)
+    wr = win_rate / 100.0
+    lr = (n_losses / total_trades) if total_trades > 0 else 0.0
+    expectancy = (wr * avg_win) - (lr * avg_loss)
+
+    # Equity Curve & Max Drawdown (Peak initialized at 0 so initial losses also count)
+    df["_cum_gross"] = df["_pnl"].cumsum()
+    df["_cum_net"] = df["_net_pnl"].cumsum()
+    running_peak = np.maximum(0.0, df["_cum_gross"].cummax())
+    df["_dd"] = df["_cum_gross"] - running_peak
+    max_dd_rs = abs(float(df["_dd"].min())) if not df.empty else 0.0
+
+    # Max Win & Loss Streaks
+    max_win_streak = max_loss_streak = cur_w = cur_l = 0
+    for v in df["_pnl"]:
+        if v > 0:
+            cur_w += 1; cur_l = 0
+            max_win_streak = max(max_win_streak, cur_w)
+        elif v < 0:
+            cur_l += 1; cur_w = 0
+            max_loss_streak = max(max_loss_streak, cur_l)
+        else:
+            cur_w = cur_l = 0
+
+    best_row = df.loc[df["_pnl"].idxmax()]
+    worst_row = df.loc[df["_pnl"].idxmin()]
+
+    return {
+        "df": df,
+        "total": total_trades, "wins": n_wins, "losses": n_losses, "be": n_be,
+        "intra_cnt": int(df["_is_intra"].sum()), "deliv_cnt": int((~df["_is_intra"]).sum()),
+        "win_rate": win_rate, "profit_factor": profit_factor,
+        "avg_win": avg_win, "avg_loss": avg_loss,
+        "avg_win_pct": avg_win_pct, "avg_loss_pct": avg_loss_pct,
+        "r_multiple": r_multiple, "expectancy": expectancy,
+        "max_dd_rs": max_dd_rs,
+        "max_win_streak": max_win_streak, "max_loss_streak": max_loss_streak,
+        "gross_pnl": gross_pnl, "total_charges": total_charges, "net_pnl": net_pnl,
+        "best_sym": str(best_row["Symbol"]).upper(), "best_pnl": float(best_row["_pnl"]),
+        "worst_sym": str(worst_row["Symbol"]).upper(), "worst_pnl": float(worst_row["_pnl"]),
+    }
+
+
+def render_closed_trades_dashboard_html(df_closed, delivery_brok_per_order=0.0):
+    """TradeBook table paina display ayye KPI Summary Strip HTML return chestundi."""
+    m = compute_closed_trades_metrics(df_closed, delivery_brok_per_order)
+    if not m:
+        return ""
+
+    wr_col = "#3fb950" if m["win_rate"] >= 50 else ("#ffd700" if m["win_rate"] >= 40 else "#f85149")
+    pf_str = "∞" if np.isinf(m["profit_factor"]) else f"{m['profit_factor']:.2f}"
+    pf_col = "#3fb950" if m["profit_factor"] >= 1.5 else ("#ffd700" if m["profit_factor"] >= 1.0 else "#f85149")
+    r_str = "∞" if np.isinf(m["r_multiple"]) else f"{m['r_multiple']:.2f}R"
+    r_col = "#3fb950" if m["r_multiple"] >= 1.5 else ("#ffd700" if m["r_multiple"] >= 1.0 else "#f85149")
+    exp_col = "#3fb950" if m["expectancy"] >= 0 else "#f85149"
+    net_col = "#3fb950" if m["net_pnl"] >= 0 else "#f85149"
+    grs_col = "#3fb950" if m["gross_pnl"] >= 0 else "#f85149"
+
+    return f"""
+    <style>
+    .tb-kpi-grid {{
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        gap: 10px;
+        margin-bottom: 10px;
+        font-family: 'Inter', 'Segoe UI', monospace, sans-serif;
+    }}
+    .tb-kpi-card {{
+        background: #161b22;
+        border: 1px solid #30363d;
+        border-top: 3px solid var(--accent, #38bdf8);
+        border-radius: 8px;
+        padding: 10px 12px;
+    }}
+    .tb-kpi-lbl {{
+        font-size: 10.5px;
+        color: #8b949e;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        font-weight: 700;
+    }}
+    .tb-kpi-val {{
+        font-size: 19px;
+        font-weight: 800;
+        margin: 4px 0 2px 0;
+        font-family: monospace;
+    }}
+    .tb-kpi-sub {{
+        font-size: 11px;
+        color: #c9d1d9;
+        line-height: 1.35;
+    }}
+    .tb-meta-bar {{
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 8px;
+        background: #0d1117;
+        border: 1px solid #262c36;
+        border-radius: 6px;
+        padding: 6px 12px;
+        margin-bottom: 12px;
+        font-size: 11.5px;
+        color: #c9d1d9;
+        font-family: monospace;
+    }}
+    </style>
+
+    <div class="tb-kpi-grid">
+        <div class="tb-kpi-card" style="--accent:{wr_col};">
+            <div class="tb-kpi-lbl">🎯 Win Rate</div>
+            <div class="tb-kpi-val" style="color:{wr_col};">{m['win_rate']:.1f}%</div>
+            <div class="tb-kpi-sub">{m['wins']}W / {m['losses']}L{f" / {m['be']}BE" if m['be'] else ""} ({m['total']} trades)</div>
+        </div>
+
+        <div class="tb-kpi-card" style="--accent:{pf_col};">
+            <div class="tb-kpi-lbl">⚖️ Profit Factor</div>
+            <div class="tb-kpi-val" style="color:{pf_col};">{pf_str}</div>
+            <div class="tb-kpi-sub">Expectancy: <b style="color:{exp_col};">{m['expectancy']:+,.0f}/trade</b></div>
+        </div>
+
+        <div class="tb-kpi-card" style="--accent:{r_col};">
+            <div class="tb-kpi-lbl">📐 Avg Win vs Loss (R)</div>
+            <div class="tb-kpi-val" style="color:{r_col};">{r_str}</div>
+            <div class="tb-kpi-sub">
+                <span style="color:#3fb950;">+₹{m['avg_win']:,.0f} ({m['avg_win_pct']:.1f}%)</span> vs
+                <span style="color:#f85149;">-₹{m['avg_loss']:,.0f} ({m['avg_loss_pct']:.1f}%)</span>
+            </div>
+        </div>
+
+        <div class="tb-kpi-card" style="--accent:#f85149;">
+            <div class="tb-kpi-lbl">📉 Max Drawdown</div>
+            <div class="tb-kpi-val" style="color:#f85149;">-₹{m['max_dd_rs']:,.0f}</div>
+            <div class="tb-kpi-sub">Streaks: <b style="color:#3fb950;">{m['max_win_streak']}W</b> / <b style="color:#f85149;">{m['max_loss_streak']}L</b></div>
+        </div>
+
+        <div class="tb-kpi-card" style="--accent:#d29922;">
+            <div class="tb-kpi-lbl">🧾 Approx Charges</div>
+            <div class="tb-kpi-val" style="color:#ffd700;">₹{m['total_charges']:,.0f}</div>
+            <div class="tb-kpi-sub">STT+Brok+DP+GST ({m['deliv_cnt']} Del / {m['intra_cnt']} Intra)</div>
+        </div>
+
+        <div class="tb-kpi-card" style="--accent:{net_col};">
+            <div class="tb-kpi-lbl">💰 Est. Net Realized P&amp;L</div>
+            <div class="tb-kpi-val" style="color:{net_col};">{m['net_pnl']:+,.0f}</div>
+            <div class="tb-kpi-sub">Gross: <b style="color:{grs_col};">{m['gross_pnl']:+,.0f}</b></div>
+        </div>
+    </div>
+
+    <div class="tb-meta-bar">
+        <span>🏆 Best Trade: <b style="color:#3fb950;">{_html.escape(m['best_sym'])} ({m['best_pnl']:+,.0f})</b></span>
+        <span>🩸 Worst Trade: <b style="color:#f85149;">{_html.escape(m['worst_sym'])} ({m['worst_pnl']:+,.0f})</b></span>
+        <span style="color:#8b949e;">*Charges are approximate (standard NSE discount-broker rates; verify with contract notes)</span>
+    </div>
+    """
+
+
+def render_closed_trades_equity_curve(df_closed, delivery_brok_per_order=0.0):
+    """Optional: Realized Equity Curve (Gross vs Net) + Drawdown Plotly chart."""
+    m = compute_closed_trades_metrics(df_closed, delivery_brok_per_order)
+    if not m or len(m["df"]) < 2:
+        return None
+    d = m["df"]
+    x_lbl = [
+        f"#{i+1} {r['Symbol']}" + (f" ({r['_sdt'].strftime('%d-%b')})" if pd.notna(r["_sdt"]) else "")
+        for i, r in d.iterrows()
+    ]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.70, 0.30])
+    fig.add_hline(y=0, row=1, col=1, line_dash="dot", line_color="#475569", line_width=1)
+    fig.add_trace(go.Scatter(
+        x=x_lbl, y=d["_cum_gross"], mode="lines+markers", name="Gross P&L",
+        line=dict(color="#38bdf8", width=2), marker=dict(size=4)
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=x_lbl, y=d["_cum_net"], mode="lines", name="Est. Net P&L",
+        line=dict(color="#3fb950", width=2, dash="dash")
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=x_lbl, y=d["_dd"], mode="lines", name="Drawdown",
+        fill="tozeroy", line=dict(color="#f85149", width=1.5), fillcolor="rgba(248,81,73,0.22)"
+    ), row=2, col=1)
+    fig.update_layout(
+        height=270, margin=dict(l=10, r=15, t=28, b=10),
+        paper_bgcolor="#0d1117", plot_bgcolor="#0b0e14",
+        hovermode="x unified",
+        legend=dict(orientation="h", y=1.12, x=0, font=dict(color="#e6edf3", size=11)),
+        yaxis=dict(title="Cum P&L (₹)", gridcolor="#1e293b", tickfont=dict(color="#9ca3af", size=10)),
+        yaxis2=dict(title="DD (₹)", gridcolor="#1e293b", tickfont=dict(color="#9ca3af", size=10)),
+        xaxis2=dict(showticklabels=False)
+    )
+    return fig
 def render_closed_trades_table(df_closed):
     if df_closed.empty:
         return "<div style='padding:20px; text-align:center; color:#8b949e; border:1px dashed #30363d; border-radius:8px;'>No closed trades yet. Sell a stock to book P&L!</div>"
@@ -7471,6 +7752,12 @@ def render_closed_trades_table(df_closed):
     }
     </style>
     """
+    css = """
+    <style>
+    ... (mee unna CSS code ikkada alage untundi) ...
+    </style>
+    """
+    css += render_closed_trades_dashboard_html(df_closed)   # <--- EE OKKA LINE PASTE CHEYYANDI
 
     html = css + (
         '<table class="term-table ct-table"><thead>'
@@ -18802,7 +19089,13 @@ def render_live_ui():
 
                         with st.expander("📜 View Trade Book (Closed P&L Ledger)", expanded=False):
                             df_closed_view = load_closed_trades()
-                            st.markdown(render_closed_trades_table(df_closed_view), unsafe_allow_html=True)
+                            # 👇 EE 3 LINES PASTE CHEYYANDI (st.markdown line ki paina)
+                            eq_fig = render_closed_trades_equity_curve(df_closed)
+                            if eq_fig is not None:
+                                st.plotly_chart(eq_fig, use_container_width=True, key="tb_equity_dd_chart", config={"displayModeBar": False})
+
+                            # 👇 IDI MEE OLD LINE (DEENNI DELETE CHEYYAKANDI)
+                            st.markdown(render_closed_trades_table(df_closed), unsafe_allow_html=True)                       
                             if not df_closed_view.empty:
                                 st.download_button("📥 Download Trade Book (CSV)", data=df_closed_view.to_csv(index=False).encode('utf-8'), file_name="trade_book.csv", mime="text/csv")
                                 st.markdown("<hr style='border-color:#30363d; margin-top:15px;'>", unsafe_allow_html=True)
