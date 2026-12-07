@@ -3111,7 +3111,7 @@ def _detect_5m_cvd_flips(df_5m):
     return bull_flips, bear_flips
 
 def _build_inline_mini_chart_html(
-    stk_sym, stock_row=None, df_5m=None, cat_label=""
+    stk_sym, stock_row=None, df_5m=None, cat_label="", show_levels=False
 ):
     """Renders the 5m Mini-Chart (Candles + VWAP V: + EMA10 E: + CVD Flip Emojis + Vol) ALWAYS OPEN inline inside the table cell!"""
     clean_sym = str(stk_sym).replace(".NS", "").strip()
@@ -3181,12 +3181,122 @@ def _build_inline_mini_chart_html(
     if "EMA_10" not in d.columns:
         d["EMA_10"] = d["Close"].ewm(span=10, adjust=False).mean()
 
+    lvl_obj = None
+    if show_levels and len(d) >= 2:
+        _is_b_lv = bool(day_c >= 0)
+        _lk_5m = _SS.get("popup_locked_stocks", {}).get(clean_sym)
+        _lz_ai = _SS.get("ai_pred_locked_zones", {}).get(
+            f"{clean_sym}_{'BUY' if _is_b_lv else 'SELL'}"
+        )
+        if _lk_5m and float(_lk_5m.get("opt_entry", 0) or 0) > 0:
+            _is_b_lv = str(_lk_5m.get("side", "BUY")).upper() == "BUY"
+            _ent_lv = round(float(_lk_5m["opt_entry"]), 2)
+            _sl_lv = round(float(_lk_5m.get("sl", 0) or 0), 2)
+            _tgt_lv = round(float(_lk_5m.get("tg", 0) or 0), 2)
+            _st_raw_lv = str(_lk_5m.get("status", "")).upper()
+            _st_lv = "🎯TGT" if "TGT" in _st_raw_lv else ("🛑SL" if "SL" in _st_raw_lv else "⚡LIVE")
+            _sig_i_lv = None
+            _ltm_lv = str(_lk_5m.get("lock_time", "") or "").strip()
+            if _ltm_lv and isinstance(d.index, pd.DatetimeIndex):
+                try:
+                    _tp_lv = pd.to_datetime(_ltm_lv, format="%I:%M %p")
+                    _bm_lv = d.index.hour * 60 + d.index.minute
+                    _sig_i_lv = int(np.argmin(np.abs(_bm_lv - (_tp_lv.hour * 60 + _tp_lv.minute))))
+                except Exception:
+                    pass
+            lvl_obj = {"is_b": _is_b_lv, "entry": _ent_lv, "sl": _sl_lv, "tgt": _tgt_lv, "st": _st_lv, "sig_idx": _sig_i_lv}
+        elif _lz_ai and float(_lz_ai.get("entry", 0) or 0) > 0:
+            _is_b_lv = bool(_lz_ai.get("is_b", _is_b_lv))
+            _ent_lv = round(float(_lz_ai["entry"]), 2)
+            _sl_lv = round(float(_lz_ai["sl"]), 2)
+            _tgt_lv = round(float(_lz_ai["tgt"]), 2)
+            _sig_i_lv = None
+            if _lz_ai.get("sig_ts") is not None:
+                _pa = np.where(d.index == _lz_ai["sig_ts"])[0]
+                if len(_pa) > 0:
+                    _sig_i_lv = int(_pa[0])
+            _d_post = d.iloc[_sig_i_lv + 1:] if (_sig_i_lv is not None and _sig_i_lv + 1 < len(d)) else pd.DataFrame()
+            _st_lv = "⚡LIVE"
+            if not _d_post.empty:
+                _tb = _d_post[_d_post["High"] >= _tgt_lv] if _is_b_lv else _d_post[_d_post["Low"] <= _tgt_lv]
+                _sb = _d_post[_d_post["Low"] <= _sl_lv] if _is_b_lv else _d_post[_d_post["High"] >= _sl_lv]
+                _tt = _tb.index[0] if not _tb.empty else None
+                _st_t = _sb.index[0] if not _sb.empty else None
+                if _tt is not None and (_st_t is None or _tt <= _st_t):
+                    _st_lv = "🎯TGT"
+                elif _st_t is not None:
+                    _st_lv = "🛑SL"
+            lvl_obj = {"is_b": _is_b_lv, "entry": _ent_lv, "sl": _sl_lv, "tgt": _tgt_lv, "st": _st_lv, "sig_idx": _sig_i_lv}
+        else:
+            _d_sig = d.iloc[:-1] if (is_market_open() and len(d) > 2) else d
+            _sig_i_lv = len(_d_sig) - 1
+            if isinstance(_d_sig.index, pd.DatetimeIndex):
+                _bmins = _d_sig.index.hour * 60 + _d_sig.index.minute
+                _w_idx = [i for i, m in enumerate(_bmins) if 600 <= m <= 840]
+                if _w_idx:
+                    _ws, _we = _w_idx[0], _w_idx[-1]
+                    _vw_cond = (_d_sig["Close"] >= _d_sig["VWAP"]) if _is_b_lv else (_d_sig["Close"] <= _d_sig["VWAP"])
+                    _w_val = [i for i in range(_ws, _we + 1) if bool(_vw_cond.iloc[i])]
+                    if _w_val:
+                        _v_st = _w_val[-1]
+                        while _v_st > _ws:
+                            if bool(_vw_cond.iloc[_v_st - 1]):
+                                _v_st -= 1
+                            elif _v_st > _ws + 1 and bool(_vw_cond.iloc[_v_st - 2]):
+                                _v_st -= 2
+                            else:
+                                break
+                        _sig_i_lv = _v_st
+                        for _i_c in range(max(_ws, _v_st), _we + 1):
+                            _ci, _oi = float(_d_sig["Close"].iloc[_i_c]), float(_d_sig["Open"].iloc[_i_c])
+                            _vwi, _emi = float(_d_sig["VWAP"].iloc[_i_c]), float(_d_sig["EMA_10"].iloc[_i_c])
+                            if (_is_b_lv and _ci >= _vwi and _ci >= _emi and _ci >= _oi) or ((not _is_b_lv) and _ci <= _vwi and _ci <= _emi and _ci <= _oi):
+                                _sig_i_lv = _i_c
+                                break
+            _ent_lv = round(float(_d_sig["Close"].iloc[_sig_i_lv]), 2)
+            _vw_s_lv = float(_d_sig["VWAP"].iloc[_sig_i_lv]) or _ent_lv
+            _em_s_lv = float(_d_sig["EMA_10"].iloc[_sig_i_lv]) or _vw_s_lv
+            _atr_s_lv = (
+                float(_d_sig["ATR_13"].iloc[_sig_i_lv])
+                if ("ATR_13" in _d_sig.columns and pd.notna(_d_sig["ATR_13"].iloc[_sig_i_lv]))
+                else float((_d_sig["High"] - _d_sig["Low"]).tail(10).mean())
+            )
+            _atr_s_lv = max(_atr_s_lv, _ent_lv * 0.003)
+            if _is_b_lv:
+                _zl = min(_vw_s_lv, _em_s_lv) - (0.20 * _atr_s_lv)
+                _rk_lv = float(np.clip(_ent_lv - (_zl - 0.55 * _atr_s_lv), _ent_lv * 0.004, _ent_lv * 0.014))
+                _sl_lv = round(_ent_lv - _rk_lv, 2)
+                _tgt_lv = round(max(_ent_lv + (_rk_lv * 2.2), float(_d_sig["High"].iloc[:_sig_i_lv + 1].max())), 2)
+            else:
+                _zh = max(_vw_s_lv, _em_s_lv) + (0.20 * _atr_s_lv)
+                _rk_lv = float(np.clip((_zh + 0.55 * _atr_s_lv) - _ent_lv, _ent_lv * 0.004, _ent_lv * 0.014))
+                _sl_lv = round(_ent_lv + _rk_lv, 2)
+                _tgt_lv = round(min(_ent_lv - (_rk_lv * 2.2), float(_d_sig["Low"].iloc[:_sig_i_lv + 1].min())), 2)
+
+            _d_post = d.iloc[_sig_i_lv + 1:] if (_sig_i_lv + 1 < len(d)) else pd.DataFrame()
+            _st_lv = "⚡LIVE"
+            if not _d_post.empty:
+                _tb = _d_post[_d_post["High"] >= _tgt_lv] if _is_b_lv else _d_post[_d_post["Low"] <= _tgt_lv]
+                _sb = _d_post[_d_post["Low"] <= _sl_lv] if _is_b_lv else _d_post[_d_post["High"] >= _sl_lv]
+                _tt = _tb.index[0] if not _tb.empty else None
+                _st_t = _sb.index[0] if not _sb.empty else None
+                if _tt is not None and (_st_t is None or _tt <= _st_t):
+                    _st_lv = "🎯TGT"
+                elif _st_t is not None:
+                    _st_lv = "🛑SL"
+            lvl_obj = {"is_b": _is_b_lv, "entry": _ent_lv, "sl": _sl_lv, "tgt": _tgt_lv, "st": _st_lv, "sig_idx": _sig_i_lv}
+
     y_min = min(
         float(d["Low"].min()), float(d["VWAP"].min()), float(d["EMA_10"].min())
     )
     y_max = max(
         float(d["High"].max()), float(d["VWAP"].max()), float(d["EMA_10"].max())
     )
+    if lvl_obj:
+        for _lv_val in (lvl_obj["entry"], lvl_obj["sl"], lvl_obj["tgt"]):
+            if _lv_val > 0:
+                y_min = min(y_min, _lv_val)
+                y_max = max(y_max, _lv_val)
     y_rng = max(y_max - y_min, ltp * 0.002)
     y_low = y_min - y_rng * 0.14
     y_high = y_max + y_rng * 0.14
@@ -3327,6 +3437,57 @@ def _build_inline_mini_chart_html(
         f"<text x='{W - 2}' y='{p_bot}' fill='#8b949e' font-size='8.5'"
         f" font-family='monospace' text-anchor='end'>{y_min:.1f}</text>"
     )
+    lvl_strip_html = ""
+    if lvl_obj:
+        _is_b_lv = lvl_obj["is_b"]
+        _ent_lv, _sl_lv, _tgt_lv = lvl_obj["entry"], lvl_obj["sl"], lvl_obj["tgt"]
+        _ent_col = "#00e5ff" if _is_b_lv else "#ff9100"
+        _side_lbl = "BUY" if _is_b_lv else "SELL"
+
+        if lvl_obj.get("sig_idx") is not None and 0 <= lvl_obj["sig_idx"] < n_bars:
+            _sx_lv = round(6 + lvl_obj["sig_idx"] * step_x + step_x * 0.5, 1)
+            svg_elems.append(
+                f"<line x1='{_sx_lv}' y1='{p_top}' x2='{_sx_lv}' y2='{p_bot}' "
+                f"stroke='#cbd5e1' stroke-width='1' stroke-dasharray='2,2' opacity='0.45'/>"
+            )
+
+        _ye = py(_ent_lv)
+        _ys = py(_sl_lv)
+        _yt = py(_tgt_lv)
+        _ye_lbl = max(p_top + 6, min(p_bot - 6, _ye))
+        _ys_lbl = max(p_top + 6, min(p_bot - 6, _ys))
+        _yt_lbl = max(p_top + 6, min(p_bot - 6, _yt))
+        if abs(_ye_lbl - _ys_lbl) < 12:
+            if _is_b_lv:
+                _ye_lbl = max(p_top + 6, _ye_lbl - 6)
+                _ys_lbl = min(p_bot - 6, _ys_lbl + 6)
+            else:
+                _ys_lbl = max(p_top + 6, _ys_lbl - 6)
+                _ye_lbl = min(p_bot - 6, _ye_lbl + 6)
+
+        svg_elems.append(
+            f"<line x1='6' y1='{_ye}' x2='{W - 44}' y2='{_ye}' stroke='{_ent_col}' stroke-width='1.2' stroke-dasharray='3,2'/>"
+            f"<rect x='6' y='{_ye_lbl - 6}' width='94' height='11.5' rx='2' fill='{_ent_col}'/>"
+            f"<text x='9' y='{_ye_lbl + 2.5}' fill='#000000' font-size='8' font-family='monospace' font-weight='bold'>{_side_lbl} ₹{_ent_lv:.1f} {lvl_obj['st']}</text>"
+        )
+        svg_elems.append(
+            f"<line x1='6' y1='{_ys}' x2='{W - 44}' y2='{_ys}' stroke='#ff5252' stroke-width='1.2' stroke-dasharray='3,2'/>"
+            f"<rect x='6' y='{_ys_lbl - 6}' width='64' height='11.5' rx='2' fill='#ff6b6b'/>"
+            f"<text x='9' y='{_ys_lbl + 2.5}' fill='#000000' font-size='8' font-family='monospace' font-weight='bold'>SL ₹{_sl_lv:.1f}</text>"
+        )
+        svg_elems.append(
+            f"<line x1='6' y1='{_yt}' x2='{W - 44}' y2='{_yt}' stroke='#00e676' stroke-width='1.2' stroke-dasharray='3,2'/>"
+            f"<rect x='{W - 116}' y='{_yt_lbl - 6}' width='70' height='11.5' rx='2' fill='#00e676'/>"
+            f"<text x='{W - 113}' y='{_yt_lbl + 2.5}' fill='#000000' font-size='8' font-family='monospace' font-weight='bold'>TGT ₹{_tgt_lv:.1f}</text>"
+        )
+        lvl_strip_html = (
+            f"<div style='display:flex;justify-content:space-between;background:#111622;border:1px solid #21262d;"
+            f"border-radius:4px;padding:2px 6px;margin-bottom:4px;font-family:monospace;font-size:10px;'>"
+            f"<span style='color:{_ent_col};'><b>{_side_lbl}:</b> ₹{_ent_lv:.1f}</span>"
+            f"<span style='color:#f87171;'><b>SL:</b> ₹{_sl_lv:.1f}</span>"
+            f"<span style='color:#4ade80;'><b>TGT:</b> ₹{_tgt_lv:.1f}</span>"
+            f"</div>"
+        )
     t_start = pd.to_datetime(d.index[0]).strftime("%I:%M %p")
     t_end = pd.to_datetime(d.index[-1]).strftime("%I:%M %p")
     svg_elems.append(
@@ -3378,6 +3539,8 @@ def _build_inline_mini_chart_html(
         f"<a class='mc-grid-btn' href='?grid_sym={ft}' target='_self' title='Open in Pro Multi-Chart Grid'>📌 Grid</a>"
         "</div>"
         "</div>"
+        + lvl_strip_html
+        + f"<svg width='100%' height='{H_svg}' viewBox='0 0 {W} {H_svg}' preserveAspectRatio='none' style='background:#0b0e14;display:block;border-radius:4px;'>"
         f"<svg width='100%' height='{H_svg}' viewBox='0 0 {W} {H_svg}' preserveAspectRatio='none' style='background:#0b0e14;display:block;border-radius:4px;'>"
         + "".join(svg_elems)
         + "</svg></div>"
@@ -17475,7 +17638,7 @@ def render_live_ui():
                 _gdc = float(_gr['Day_C'])
                 _gbadge = f"🚀 #{_rk} Gainer" if _is_g else f"🩸 #{_rk} Loser"
                 _gl_charts_map[_gsym] = _build_inline_mini_chart_html(
-                    _gsym, _gr, processed_charts.get(_gft, pd.DataFrame()), _gbadge
+                    _gsym, _gr, processed_charts.get(_gft, pd.DataFrame()), _gbadge, show_levels=True
                 )
                 _cls = "gl-up" if _is_g else "gl-dn"
                 _arr = "▲" if _is_g else "▼"
