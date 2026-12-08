@@ -13887,6 +13887,8 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 showlegend=False, xaxis_rangeslider_visible=False,
                 hovermode='closest' if show_crosshair else False, dragmode=False,
                 meta={
+                    "fs_id": f"{fetch_sym}|{key_suffix}",
+                    "sym": str(fetch_sym),
                     "times": (
                         chart_times.strftime("%d/%m %H:%M").tolist()
                         if timeframe == "Intraday (5m)"
@@ -18371,11 +18373,160 @@ def render_live_ui():
                     setTimeout(parentWin.attachMiniCrosshairs, 500);
                 }}
 
+                // 6. Mini-Chart Fullscreen Persistence & Live-Resize Guardian
+                if (!parentDoc.getElementById('mc-fs-guard-v1')) {{
+                    const fsSt = parentDoc.createElement('style');
+                    fsSt.id = 'mc-fs-guard-style-v1';
+                    fsSt.textContent = `
+                        [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]),
+                        [data-testid="stFullScreenFrame"]:has(button[aria-label="Exit fullscreen"]) {{
+                            padding-top: 34px !important;
+                            box-sizing: border-box !important;
+                        }}
+                        [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]) [data-testid="stElementToolbar"],
+                        [data-testid="stFullScreenFrame"]:has(button[aria-label="Exit fullscreen"]) [data-testid="stElementToolbar"],
+                        button[title="Exit fullscreen"],
+                        button[aria-label="Exit fullscreen"] {{
+                            opacity: 1 !important;
+                            pointer-events: auto !important;
+                            z-index: 999 !important;
+                        }}
+                    `;
+                    parentDoc.head.appendChild(fsSt);
+
+                    const fsSc = parentDoc.createElement('script');
+                    fsSc.id = 'mc-fs-guard-v1';
+                    fsSc.textContent = '(' + (function() {{
+                        const VIEW_SEL = 'button[title="View fullscreen"], button[aria-label="View fullscreen"], button[aria-label="Fullscreen"]';
+                        const EXIT_SEL = 'button[title="Exit fullscreen"], button[aria-label="Exit fullscreen"]';
+
+                        function getPlotMeta(gd) {{
+                            const fl = (gd && gd._fullLayout) || {{}};
+                            if (fl.meta && fl.meta.fs_id) return fl.meta;
+                            if (gd && gd.layout && gd.layout.meta && gd.layout.meta.fs_id) return gd.layout.meta;
+                            return null;
+                        }}
+
+                        function getWrap(el) {{
+                            return el ? (el.closest('[data-testid="stFullScreenFrame"]') || el.closest('[data-testid="stElementContainer"]')) : null;
+                        }}
+
+                        function findTargetPlot(active) {{
+                            const plots = document.querySelectorAll('.js-plotly-plot');
+                            let bySym = null;
+                            for (let i = 0; i < plots.length; i++) {{
+                                const m = getPlotMeta(plots[i]);
+                                if (!m) continue;
+                                if (m.fs_id === active.id) return plots[i];
+                                if (!bySym && active.sym && m.sym === active.sym) bySym = plots[i];
+                            }}
+                            return bySym;
+                        }}
+
+                        document.addEventListener('click', function(e) {{
+                            if (!e.isTrusted) return;
+                            const tgt = e.target && e.target.nodeType === 1 ? e.target : (e.target ? e.target.parentElement : null);
+                            if (!tgt || !tgt.closest) return;
+
+                            if (tgt.closest(EXIT_SEL)) {{
+                                window._activeMcFs = null;
+                                return;
+                            }}
+
+                            const vwBtn = tgt.closest(VIEW_SEL);
+                            if (vwBtn) {{
+                                const wrap = getWrap(vwBtn);
+                                const gd = wrap ? wrap.querySelector('.js-plotly-plot') : null;
+                                const m = getPlotMeta(gd);
+                                if (m && m.fs_id) {{
+                                    window._activeMcFs = {{ id: m.fs_id, sym: m.sym || '', missingSince: 0 }};
+                                }}
+                            }}
+                        }}, true);
+
+                        document.addEventListener('keydown', function(e) {{
+                            if (e.key === 'Escape') window._activeMcFs = null;
+                        }}, true);
+
+                        let lastFixTs = 0;
+                        let lastBounceTs = 0;
+
+                        window.ensureMiniChartFullscreen = function() {{
+                            const active = window._activeMcFs;
+                            if (!active || !active.id) return;
+                            const now = Date.now();
+                            const curExit = document.querySelector(EXIT_SEL);
+
+                            if (curExit) {{
+                                active.missingSince = 0;
+                                const wrap = getWrap(curExit);
+                                const gd = wrap ? wrap.querySelector('.js-plotly-plot') : null;
+                                if (gd) {{
+                                    const rect = gd.getBoundingClientRect();
+                                    if (rect.height > 40 && rect.height <= 285 && window.innerHeight > 450 && (now - lastFixTs) > 900) {{
+                                        lastFixTs = now;
+                                        window.dispatchEvent(new Event('resize'));
+                                        setTimeout(function() {{
+                                            if (!window._activeMcFs) return;
+                                            const ex2 = document.querySelector(EXIT_SEL);
+                                            const w2 = getWrap(ex2);
+                                            const gd2 = w2 ? w2.querySelector('.js-plotly-plot') : null;
+                                            if (gd2 && gd2.getBoundingClientRect().height <= 285 && (Date.now() - lastBounceTs) > 2500) {{
+                                                lastBounceTs = Date.now();
+                                                ex2.click();
+                                                setTimeout(function() {{
+                                                    if (!window._activeMcFs) return;
+                                                    const gd3 = findTargetPlot(window._activeMcFs);
+                                                    const w3 = getWrap(gd3);
+                                                    const vw3 = w3 ? w3.querySelector(VIEW_SEL) : null;
+                                                    if (vw3) vw3.click();
+                                                }}, 50);
+                                            }}
+                                        }}, 180);
+                                    }}
+                                }}
+                                return;
+                            }}
+
+                            const targetGd = findTargetPlot(active);
+                            if (!targetGd) {{
+                                if (!active.missingSince) active.missingSince = now;
+                                else if ((now - active.missingSince) > 5000) window._activeMcFs = null;
+                                return;
+                            }}
+
+                            active.missingSince = 0;
+                            if ((now - lastFixTs) < 400) return;
+                            const wrap = getWrap(targetGd);
+                            const vwBtn = wrap ? wrap.querySelector(VIEW_SEL) : null;
+                            if (vwBtn) {{
+                                lastFixTs = now;
+                                vwBtn.click();
+                            }}
+                        }};
+
+                        let moTimer = null;
+                        const fsObs = new MutationObserver(function() {{
+                            if (!window._activeMcFs) return;
+                            if (moTimer) clearTimeout(moTimer);
+                            moTimer = setTimeout(window.ensureMiniChartFullscreen, 60);
+                        }});
+                        fsObs.observe(document.body, {{ childList: true, subtree: true }});
+                    }}).toString() + ')();';
+                    parentDoc.head.appendChild(fsSc);
+                }}
+
+                if (parentWin.ensureMiniChartFullscreen) {{
+                    parentWin.ensureMiniChartFullscreen();
+                    setTimeout(parentWin.ensureMiniChartFullscreen, 250);
+                }}
+
                 if (parentWin._rpSyncInterval) clearInterval(parentWin._rpSyncInterval);
                 parentWin._rpSyncInterval = setInterval(() => {{
                     parentWin.applyRight20State(false);
                     parentWin.sync5mPopupUI(false);
                     if (parentWin.attachMiniCrosshairs) parentWin.attachMiniCrosshairs();
+                    if (parentWin.ensureMiniChartFullscreen) parentWin.ensureMiniChartFullscreen();
                 }}, 300);
 
                 if (parentWin._stCdInterval) clearInterval(parentWin._stCdInterval);
