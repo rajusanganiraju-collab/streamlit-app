@@ -18373,32 +18373,52 @@ def render_live_ui():
                     setTimeout(parentWin.attachMiniCrosshairs, 500);
                 }}
 
-                // 6. Mini-Chart Fullscreen Persistence & Live-Resize Guardian
-                if (!parentDoc.getElementById('mc-fs-guard-v1')) {{
+                // 6. Mini-Chart Fullscreen Persistence & Live-Resize Guardian (v2 - Clean Close Fix)
+                if (!parentDoc.getElementById('mc-fs-guard-v2')) {{
+                    const oldSt = parentDoc.getElementById('mc-fs-guard-style-v1');
+                    if (oldSt) oldSt.remove();
                     const fsSt = parentDoc.createElement('style');
-                    fsSt.id = 'mc-fs-guard-style-v1';
+                    fsSt.id = 'mc-fs-guard-style-v2';
                     fsSt.textContent = `
-                        [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]),
-                        [data-testid="stFullScreenFrame"]:has(button[aria-label="Exit fullscreen"]) {{
+                        .mc-fs-open {{
                             padding-top: 34px !important;
                             box-sizing: border-box !important;
                         }}
-                        [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]) [data-testid="stElementToolbar"],
-                        [data-testid="stFullScreenFrame"]:has(button[aria-label="Exit fullscreen"]) [data-testid="stElementToolbar"],
-                        button[title="Exit fullscreen"],
-                        button[aria-label="Exit fullscreen"] {{
+                        .mc-fs-open [data-testid="stElementToolbar"],
+                        .mc-fs-open button[title*="Exit" i],
+                        .mc-fs-open button[aria-label*="Exit" i],
+                        .mc-fs-open button[title*="Close" i],
+                        .mc-fs-open button[aria-label*="Close" i],
+                        .mc-fs-open button[aria-label*="Fullscreen" i],
+                        .mc-fs-open button[aria-label*="Collapse" i] {{
                             opacity: 1 !important;
                             pointer-events: auto !important;
-                            z-index: 999 !important;
+                            z-index: 9999 !important;
                         }}
                     `;
                     parentDoc.head.appendChild(fsSt);
 
                     const fsSc = parentDoc.createElement('script');
-                    fsSc.id = 'mc-fs-guard-v1';
+                    fsSc.id = 'mc-fs-guard-v2';
                     fsSc.textContent = '(' + (function() {{
-                        const VIEW_SEL = 'button[title="View fullscreen"], button[aria-label="View fullscreen"], button[aria-label="Fullscreen"]';
-                        const EXIT_SEL = 'button[title="Exit fullscreen"], button[aria-label="Exit fullscreen"]';
+                        // Neutralize any older v1 state immediately
+                        window._activeMcFs = null;
+                        window._mcFsLock = null;
+                        window._mcFsCooldownUntil = 0;
+
+                        const FS_BTN_SEL = [
+                            'button[title*="fullscreen" i]',
+                            'button[aria-label*="fullscreen" i]',
+                            'button[title*="full screen" i]',
+                            'button[aria-label*="full screen" i]',
+                            'button[title*="Exit" i]',
+                            'button[aria-label*="Exit" i]',
+                            'button[title*="Close" i]',
+                            'button[aria-label*="Close" i]',
+                            'button[aria-label*="Collapse" i]',
+                            '[data-testid="StyledFullScreenButton"]',
+                            '[data-testid="stFullScreenButton"]'
+                        ].join(', ');
 
                         function getPlotMeta(gd) {{
                             const fl = (gd && gd._fullLayout) || {{}};
@@ -18409,6 +18429,35 @@ def render_live_ui():
 
                         function getWrap(el) {{
                             return el ? (el.closest('[data-testid="stFullScreenFrame"]') || el.closest('[data-testid="stElementContainer"]')) : null;
+                        }}
+
+                        function isFrameFullscreen(wrap) {{
+                            if (!wrap) return false;
+                            const cs = window.getComputedStyle(wrap);
+                            const r = wrap.getBoundingClientRect();
+                            if (cs.position === 'fixed' && r.width > window.innerWidth * 0.72 && r.height > window.innerHeight * 0.62) {{
+                                return true;
+                            }}
+                            return !!wrap.querySelector('button[title*="Exit" i], button[aria-label*="Exit" i], button[title*="Close" i], button[aria-label*="Close" i], button[aria-label*="Collapse" i]');
+                        }}
+
+                        function getActiveFsFrame() {{
+                            const frames = document.querySelectorAll('[data-testid="stFullScreenFrame"]');
+                            for (let i = 0; i < frames.length; i++) {{
+                                if (isFrameFullscreen(frames[i])) return frames[i];
+                            }}
+                            return null;
+                        }}
+
+                        function findFsBtn(wrap) {{
+                            if (!wrap) return null;
+                            const btn = wrap.querySelector(FS_BTN_SEL);
+                            if (btn && !btn.classList.contains('mc-xhair-btn')) return btn;
+                            const tbBtns = wrap.querySelectorAll('[data-testid="stElementToolbar"] button');
+                            for (let i = tbBtns.length - 1; i >= 0; i--) {{
+                                if (!tbBtns[i].classList.contains('mc-xhair-btn')) return tbBtns[i];
+                            }}
+                            return null;
                         }}
 
                         function findTargetPlot(active) {{
@@ -18423,64 +18472,85 @@ def render_live_ui():
                             return bySym;
                         }}
 
-                        document.addEventListener('click', function(e) {{
+                        function clearLock() {{
+                            window._mcFsLock = null;
+                            window._activeMcFs = null;
+                            window._mcFsCooldownUntil = Date.now() + 900;
+                            document.querySelectorAll('.mc-fs-open').forEach(el => el.classList.remove('mc-fs-open'));
+                        }}
+
+                        function handleFsButtonInteraction(e) {{
                             if (!e.isTrusted) return;
                             const tgt = e.target && e.target.nodeType === 1 ? e.target : (e.target ? e.target.parentElement : null);
                             if (!tgt || !tgt.closest) return;
+                            if (tgt.closest('.mc-xhair-btn') || tgt.closest('.modebar-btn')) return;
 
-                            if (tgt.closest(EXIT_SEL)) {{
-                                window._activeMcFs = null;
+                            const btn = tgt.closest(FS_BTN_SEL) || tgt.closest('[data-testid="stElementToolbar"] button');
+                            if (!btn) return;
+                            const wrap = getWrap(btn);
+                            if (!wrap) return;
+
+                            // Already fullscreen lo unte -> idi CLOSE click, lock clear cheyali
+                            if (isFrameFullscreen(wrap) || window._mcFsLock) {{
+                                clearLock();
                                 return;
                             }}
 
-                            const vwBtn = tgt.closest(VIEW_SEL);
-                            if (vwBtn) {{
-                                const wrap = getWrap(vwBtn);
-                                const gd = wrap ? wrap.querySelector('.js-plotly-plot') : null;
+                            // Fullscreen OPEN click (only on click event, not pointerdown)
+                            if (e.type === 'click') {{
+                                if (Date.now() < (window._mcFsCooldownUntil || 0)) return;
+                                const gd = wrap.querySelector('.js-plotly-plot');
                                 const m = getPlotMeta(gd);
                                 if (m && m.fs_id) {{
-                                    window._activeMcFs = {{ id: m.fs_id, sym: m.sym || '', missingSince: 0 }};
+                                    window._mcFsLock = {{ id: m.fs_id, sym: m.sym || '', missingSince: 0 }};
                                 }}
                             }}
-                        }}, true);
+                        }}
 
+                        document.addEventListener('pointerdown', handleFsButtonInteraction, true);
+                        document.addEventListener('click', handleFsButtonInteraction, true);
                         document.addEventListener('keydown', function(e) {{
-                            if (e.key === 'Escape') window._activeMcFs = null;
+                            if (e.key === 'Escape') clearLock();
                         }}, true);
 
                         let lastFixTs = 0;
                         let lastBounceTs = 0;
 
                         window.ensureMiniChartFullscreen = function() {{
-                            const active = window._activeMcFs;
+                            window._activeMcFs = null;
+                            const active = window._mcFsLock;
+                            const curFrame = getActiveFsFrame();
+
+                            document.querySelectorAll('.mc-fs-open').forEach(el => {{
+                                if (el !== curFrame) el.classList.remove('mc-fs-open');
+                            }});
+                            if (curFrame) curFrame.classList.add('mc-fs-open');
+
                             if (!active || !active.id) return;
                             const now = Date.now();
-                            const curExit = document.querySelector(EXIT_SEL);
 
-                            if (curExit) {{
+                            if (curFrame) {{
                                 active.missingSince = 0;
-                                const wrap = getWrap(curExit);
-                                const gd = wrap ? wrap.querySelector('.js-plotly-plot') : null;
+                                const gd = curFrame.querySelector('.js-plotly-plot');
                                 if (gd) {{
                                     const rect = gd.getBoundingClientRect();
                                     if (rect.height > 40 && rect.height <= 285 && window.innerHeight > 450 && (now - lastFixTs) > 900) {{
                                         lastFixTs = now;
                                         window.dispatchEvent(new Event('resize'));
                                         setTimeout(function() {{
-                                            if (!window._activeMcFs) return;
-                                            const ex2 = document.querySelector(EXIT_SEL);
-                                            const w2 = getWrap(ex2);
-                                            const gd2 = w2 ? w2.querySelector('.js-plotly-plot') : null;
-                                            if (gd2 && gd2.getBoundingClientRect().height <= 285 && (Date.now() - lastBounceTs) > 2500) {{
+                                            if (!window._mcFsLock) return;
+                                            const f2 = getActiveFsFrame();
+                                            const gd2 = f2 ? f2.querySelector('.js-plotly-plot') : null;
+                                            const b2 = findFsBtn(f2);
+                                            if (gd2 && b2 && gd2.getBoundingClientRect().height <= 285 && (Date.now() - lastBounceTs) > 2500) {{
                                                 lastBounceTs = Date.now();
-                                                ex2.click();
+                                                b2.click();
                                                 setTimeout(function() {{
-                                                    if (!window._activeMcFs) return;
-                                                    const gd3 = findTargetPlot(window._activeMcFs);
-                                                    const w3 = getWrap(gd3);
-                                                    const vw3 = w3 ? w3.querySelector(VIEW_SEL) : null;
-                                                    if (vw3) vw3.click();
-                                                }}, 50);
+                                                    if (!window._mcFsLock) return;
+                                                    const gd3 = findTargetPlot(window._mcFsLock);
+                                                    const b3 = findFsBtn(getWrap(gd3));
+                                                    if (b3) b3.click();
+                                                }}, 60);
                                             }}
                                         }}, 180);
                                     }}
@@ -18491,25 +18561,24 @@ def render_live_ui():
                             const targetGd = findTargetPlot(active);
                             if (!targetGd) {{
                                 if (!active.missingSince) active.missingSince = now;
-                                else if ((now - active.missingSince) > 5000) window._activeMcFs = null;
+                                else if ((now - active.missingSince) > 5000) clearLock();
                                 return;
                             }}
 
                             active.missingSince = 0;
-                            if ((now - lastFixTs) < 400) return;
-                            const wrap = getWrap(targetGd);
-                            const vwBtn = wrap ? wrap.querySelector(VIEW_SEL) : null;
-                            if (vwBtn) {{
+                            if ((now - lastFixTs) < 450) return;
+                            const openBtn = findFsBtn(getWrap(targetGd));
+                            if (openBtn) {{
                                 lastFixTs = now;
-                                vwBtn.click();
+                                openBtn.click();
                             }}
                         }};
 
                         let moTimer = null;
                         const fsObs = new MutationObserver(function() {{
-                            if (!window._activeMcFs) return;
+                            if (!window._mcFsLock) return;
                             if (moTimer) clearTimeout(moTimer);
-                            moTimer = setTimeout(window.ensureMiniChartFullscreen, 60);
+                            moTimer = setTimeout(window.ensureMiniChartFullscreen, 80);
                         }});
                         fsObs.observe(document.body, {{ childList: true, subtree: true }});
                     }}).toString() + ')();';
