@@ -11835,14 +11835,17 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
             if not day_recs:
                 continue
 
+            def _tm_mins(rec):
+                try:
+                    tp = pd.to_datetime(str(rec.get("Signal_Time", "09:15 AM")).strip(), format="%I:%M %p")
+                    return tp.hour * 60 + tp.minute
+                except Exception:
+                    return 0
+
+            # Latest signal time first (same time unte highest Net P&L first)
+            day_recs.sort(key=lambda r: (_tm_mins(r), float(r.get("_net", 0.0))), reverse=True)
+
             if ch_strat == "All Strategies (Unique Stocks)":
-                def _tm_sort(rec):
-                    try:
-                        tp = pd.to_datetime(str(rec.get("Signal_Time", "10:00 AM")).strip(), format="%I:%M %p")
-                        return (tp.hour * 60 + tp.minute, -float(rec.get("_net", 0.0)))
-                    except Exception:
-                        return (999, -float(rec.get("_net", 0.0)))
-                day_recs.sort(key=_tm_sort)
                 _uniq_map, _strat_cnt_map = {}, {}
                 for rec in day_recs:
                     sy = rec["Symbol"]
@@ -11852,7 +11855,6 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
                 day_recs = list(_uniq_map.values())
             else:
                 _strat_cnt_map = {}
-                day_recs.sort(key=lambda r: float(r.get("_net", 0.0)), reverse=True)
 
             day_recs = day_recs[:rem_slots]
             req_fts = [f"{r['Symbol']}.NS" for r in day_recs]
@@ -12091,7 +12093,14 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
     elif side_filter == "🔴 SELL":
         ledger = [x for x in ledger if x["Side"] == "SELL"]
 
-    ledger.sort(key=lambda x: (x["Date"], x["_net"]), reverse=True)
+    def _led_tm_mins(rec):
+        try:
+            tp = pd.to_datetime(str(rec.get("Signal_Time", "09:15 AM")).strip(), format="%I:%M %p")
+            return tp.hour * 60 + tp.minute
+        except Exception:
+            return 0
+
+    ledger.sort(key=lambda x: (x["Date"], _led_tm_mins(x), x["_net"]), reverse=True)
     is_multi = (period_mode != "📅 Single Day")
 
     led_html = ""
@@ -13920,10 +13929,12 @@ def render_chart(row, df_chart, show_pin=True, key_suffix="", timeframe="Intrada
                 _ps_col_an = "#3fb950" if _post_pct >= 0 else "#f85149"
                 _ps_sign_an = "+" if _post_amt > 0 else ""
 
+                _tm_an = str(row.get("Alert_Time", "") or "").strip()
+                _tm_span = f" <span style='font-size:9px; color:#94a3b8;'>{_tm_an}</span>" if _tm_an else ""
                 _closed_left_html = (
                     f"<a href='{tv_link}' target='_blank' style='color:#ffffff; text-decoration:none;'>"
                     f"<b>{display_title}</b></a> "
-                    f"<span style='font-size:9.5px; color:{_p_col_an};'><b>{_hit_badge}</b></span><br>"
+                    f"<span style='font-size:9.5px; color:{_p_col_an};'><b>{_hit_badge}</b></span>{_tm_span}<br>"
                     f"<span style='font-size:10px; color:#ffd700;'>Now: ₹{_now_an:.1f} "
                     f"<span style='color:{_ps_col_an};'>({_post_pct:+.1f}%, {_ps_sign_an}₹{_post_amt:,.0f})</span></span>"
                 )
