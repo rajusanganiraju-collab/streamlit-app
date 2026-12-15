@@ -1059,23 +1059,28 @@ def fetch_cached_5m_data(tkrs_list):
 
     n_yf = 0
     if missing_tkrs:
-        yf_data = yf.download(missing_tkrs, period="5d", interval="5m", progress=False, group_by='ticker', threads=10, timeout=10)
-        if not yf_data.empty:
-            if len(missing_tkrs) == 1:
-                df_clean = _sanitize_5m_df(yf_data, missing_tkrs[0])
-                if not df_clean.empty:
-                    store[missing_tkrs[0]] = df_clean
-                    ts_map[missing_tkrs[0]] = now_t
-                    n_yf = 1
-            elif isinstance(yf_data.columns, pd.MultiIndex):
-                lvl0 = yf_data.columns.get_level_values(0).unique()
-                for tkr in missing_tkrs:
-                    if tkr in lvl0:
-                        df_clean = _sanitize_5m_df(yf_data[tkr], tkr)
-                        if not df_clean.empty:
-                            store[tkr] = df_clean
-                            ts_map[tkr] = now_t
-                            n_yf += 1
+        for _ci in range(0, len(missing_tkrs), 80):
+            _chunk = missing_tkrs[_ci:_ci + 80]
+            try:
+                yf_data = yf.download(_chunk, period="5d", interval="5m", progress=False, group_by='ticker', threads=8, timeout=15)
+            except Exception:
+                yf_data = pd.DataFrame()
+            if yf_data is not None and not yf_data.empty:
+                if len(_chunk) == 1:
+                    df_clean = _sanitize_5m_df(yf_data, _chunk[0])
+                    if not df_clean.empty:
+                        store[_chunk[0]] = df_clean
+                        ts_map[_chunk[0]] = now_t
+                        n_yf += 1
+                elif isinstance(yf_data.columns, pd.MultiIndex):
+                    lvl0 = yf_data.columns.get_level_values(0).unique()
+                    for tkr in _chunk:
+                        if tkr in lvl0:
+                            df_clean = _sanitize_5m_df(yf_data[tkr], tkr)
+                            if not df_clean.empty:
+                                store[tkr] = df_clean
+                                ts_map[tkr] = now_t
+                                n_yf += 1
 
         for tkr in missing_tkrs:
             if tkr not in ts_map:
@@ -10921,30 +10926,39 @@ def _sync_ai_strat_to_sheet(session_date, records_list, force=False, only_new=Fa
         pass
 
 
-def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, live_ltp=0.0):
-    """Exact live detection time & live price ni Entry ga lock chestundi (Zero 10:00 AM backdating).
-    VWAP nundi > 1.8% dooram vellipoyina over-extended / near-TGT stocks ni automatic ga skip chestundi."""
+def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, live_ltp=0.0, diag_cnt=None):
+    """Exact live detection time & live price ni Entry ga lock chestundi (Zero 10:00 AM backdating)."""
+    def _bump(k):
+        if isinstance(diag_cnt, dict):
+            diag_cnt[k] = diag_cnt.get(k, 0) + 1
+
     if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex):
+        _bump("no_5m")
         return None
 
     now_dt = now_ist()
     now_t = now_dt.time()
-    # Fresh live signals strictly market hours lo 10:00 AM - 2:00 PM madhya matrame lock avtayi
     if (not is_market_open()) or now_t < dt_time(10, 0) or now_t > dt_time(14, 0):
+        _bump("outside_win")
         return None
 
     d = df_5m.dropna(subset=["Open", "High", "Low", "Close"]).copy()
     if len(d) < 4:
+        _bump("no_5m")
         return None
 
     sess_id = (d.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
     d = d[sess_id == sess_id.iloc[-1]].copy()
     if len(d) < 3:
+        _bump("no_5m")
         return None
 
     sess_date = str(d.index[-1].date())
     today_str = now_dt.strftime("%Y-%m-%d")
+    if isinstance(diag_cnt, dict) and not diag_cnt.get("last_5m_dt"):
+        diag_cnt["last_5m_dt"] = sess_date
     if sess_date != today_str:
+        _bump("stale_5m")
         return None
 
     if "VWAP" in d.columns and d["VWAP"].notna().any():
@@ -10973,13 +10987,14 @@ def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, l
     em = float(ema10_s.iloc[-1]) if float(ema10_s.iloc[-1]) > 0 else vw
     atr = max(float(atr_s.iloc[-1]), entry_p * 0.003)
 
-    # Chase / Exhaustion Guard: VWAP nundi already > 1.8% move aipoyina late stocks ni skip chestundi
     vwap_dist_pct = (abs(entry_p - vw) / max(vw, 1.0)) * 100.0
-    if vwap_dist_pct > 1.8:
+    if vwap_dist_pct > 2.2:
+        _bump("vwap_far")
         return None
 
     if is_b:
         if entry_p < vw:
+            _bump("vwap_side")
             return None
         z_low = min(vw, em) - (0.20 * atr)
         risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
@@ -10987,6 +11002,7 @@ def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, l
         tgt_p = round(entry_p + (risk * 2.2), 2)
     else:
         if entry_p > vw:
+            _bump("vwap_side")
             return None
         z_high = max(vw, em) + (0.20 * atr)
         risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
@@ -11004,192 +11020,6 @@ def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, l
         "Outcome": "LIVE",
         "PnL_Pct": 0.0,
     }
-def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0):
-    """Latest trading session 5m candles meeda Entry, SL, TGT mariyu TGT/SL hit outcome lekkistundi."""
-    if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex):
-        return None
-
-    d = df_5m.dropna(subset=["Open", "High", "Low", "Close"]).copy()
-    if len(d) < 6:
-        return None
-
-    sess_id = (d.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
-    d = d[sess_id == sess_id.iloc[-1]].copy()
-    if len(d) < 4:
-        return None
-
-    sess_date = str(d.index[-1].date())
-    today_str = now_ist().strftime("%Y-%m-%d")
-    mkt_open_today = is_market_open() and (sess_date == today_str)
-    d_sig = d.iloc[:-1] if (mkt_open_today and len(d) > 2) else d
-
-    bar_mins = d_sig.index.hour * 60 + d_sig.index.minute
-    win_idxs = [i for i, m in enumerate(bar_mins) if 600 <= m <= 840]  # 10:00 AM - 2:00 PM
-    if not win_idxs:
-        return None
-    win_start, win_end = win_idxs[0], win_idxs[-1]
-
-    if "VWAP" in d_sig.columns and d_sig["VWAP"].notna().any():
-        vwap_s = d_sig["VWAP"].ffill().bfill()
-    else:
-        tp = (d_sig["High"] + d_sig["Low"] + d_sig["Close"]) / 3.0
-        if "Volume" in d_sig.columns and float(d_sig["Volume"].sum()) > 0:
-            vwap_s = ((tp * d_sig["Volume"]).cumsum() / d_sig["Volume"].cumsum().replace(0, np.nan)).fillna(tp)
-        else:
-            vwap_s = tp.expanding().mean()
-
-    ema10_s = (
-        d_sig["EMA_10"].ffill().bfill()
-        if ("EMA_10" in d_sig.columns and d_sig["EMA_10"].notna().any())
-        else d_sig["Close"].ewm(span=10, adjust=False).mean()
-    )
-    atr_s = (
-        d_sig["ATR_13"].ffill().bfill()
-        if ("ATR_13" in d_sig.columns and d_sig["ATR_13"].notna().any())
-        else (d_sig["High"] - d_sig["Low"]).rolling(10, min_periods=1).mean()
-    )
-    vol_s = d_sig["Volume"].fillna(0.0) if "Volume" in d_sig.columns else pd.Series(0.0, index=d_sig.index)
-    vol_sma = vol_s.rolling(12, min_periods=1).mean()
-
-    is_b = (str(side).upper() == "BUY")
-    vwap_cond = (d_sig["Close"] >= vwap_s) if is_b else (d_sig["Close"] <= vwap_s)
-    win_valid = [i for i in range(win_start, win_end + 1) if bool(vwap_cond.iloc[i])]
-    if not win_valid:
-        return None
-
-    vwap_start = win_valid[-1]
-    while vwap_start > win_start:
-        if bool(vwap_cond.iloc[vwap_start - 1]):
-            vwap_start -= 1
-        elif vwap_start > win_start + 1 and bool(vwap_cond.iloc[vwap_start - 2]):
-            vwap_start -= 2
-        else:
-            break
-
-    scan_from = max(win_start, vwap_start)
-    sig_idx = scan_from
-    strat_u = str(strat_name).upper()
-
-    if "CVD" in strat_u:
-        bf, sf = _detect_5m_cvd_flips(d_sig)
-        flips = bf if is_b else sf
-        valid_f = [
-            i for i in flips
-            if scan_from <= i <= win_end
-            and ((is_b and float(d_sig["Close"].iloc[i]) >= float(vwap_s.iloc[i]))
-                 or ((not is_b) and float(d_sig["Close"].iloc[i]) <= float(vwap_s.iloc[i])))
-        ]
-        if valid_f:
-            sig_idx = valid_f[0]
-        else:
-            in_w = [i for i in flips if win_start <= i <= win_end]
-            sig_idx = in_w[0] if in_w else scan_from
-
-    elif ("ORB" in strat_u or "1-HR" in strat_u) and len(d_sig) > 12:
-        orb_h = float(d_sig["High"].iloc[:12].max())
-        orb_l = float(d_sig["Low"].iloc[:12].min())
-        for i in range(max(12, win_start), win_end + 1):
-            c_i = float(d_sig["Close"].iloc[i])
-            if (is_b and c_i > orb_h) or ((not is_b) and c_i < orb_l):
-                sig_idx = i
-                break
-
-    elif ("PDH" in strat_u or "PDL" in strat_u) and (prev_h > 0 or prev_l > 0):
-        for i in range(scan_from, win_end + 1):
-            c_i = float(d_sig["Close"].iloc[i])
-            if (is_b and prev_h > 0 and c_i > prev_h) or ((not is_b) and prev_l > 0 and c_i < prev_l):
-                sig_idx = i
-                break
-
-    elif any(k in strat_u for k in ("DIP", "BOUNCE", "REJECT")):
-        for i in range(scan_from, win_end + 1):
-            vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
-            if is_b and float(d_sig["Low"].iloc[i]) <= max(vw_i, em_i) * 1.004 and float(d_sig["Close"].iloc[i]) > em_i and float(d_sig["Close"].iloc[i]) >= float(d_sig["Open"].iloc[i]):
-                sig_idx = i
-                break
-            elif (not is_b) and float(d_sig["High"].iloc[i]) >= min(vw_i, em_i) * 0.996 and float(d_sig["Close"].iloc[i]) < em_i and float(d_sig["Close"].iloc[i]) <= float(d_sig["Open"].iloc[i]):
-                sig_idx = i
-                break
-    else:
-        for i in range(scan_from, win_end + 1):
-            c_i, o_i = float(d_sig["Close"].iloc[i]), float(d_sig["Open"].iloc[i])
-            vw_i, em_i = float(vwap_s.iloc[i]), float(ema10_s.iloc[i])
-            dir_ok = (c_i >= vw_i and c_i >= em_i and c_i >= o_i) if is_b else (c_i <= vw_i and c_i <= em_i and c_i <= o_i)
-            vol_ok = (vwap_start > win_start) or (float(vol_s.iloc[i]) >= float(vol_sma.iloc[i]) * 1.15)
-            if dir_ok and vol_ok:
-                sig_idx = i
-                break
-
-    sig_idx = max(win_start, min(win_end, int(sig_idx)))
-    sig_ts = d_sig.index[sig_idx]
-    sig_time = pd.Timestamp(sig_ts).strftime("%I:%M %p")
-
-    ltp_sig = float(d_sig["Close"].iloc[sig_idx])
-    vw = float(vwap_s.iloc[sig_idx]) if float(vwap_s.iloc[sig_idx]) > 0 else ltp_sig
-    em = float(ema10_s.iloc[sig_idx]) if float(ema10_s.iloc[sig_idx]) > 0 else vw
-    atr = max(float(atr_s.iloc[sig_idx]), ltp_sig * 0.003)
-    hi_till = float(d_sig["High"].iloc[:sig_idx + 1].max())
-    lo_till = float(d_sig["Low"].iloc[:sig_idx + 1].min())
-    if is_b:
-        z_low = round(min(vw, em) - (0.20 * atr), 2)
-        entry_p = round(ltp_sig, 2)
-        risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
-        sl_p = round(entry_p - risk, 2)
-        tgt_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
-    else:
-        z_high = round(max(vw, em) + (0.20 * atr), 2)
-        entry_p = round(ltp_sig, 2)
-        risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
-        sl_p = round(entry_p + risk, 2)
-        tgt_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
-
-    # Check subsequent 5m bars up to 3:15 PM for TGT / SL hit
-    d_post = d[(d.index > sig_ts) & ((d.index.hour * 60 + d.index.minute) <= 915)]
-    if d_post.empty:
-        d_post = d[d.index > sig_ts]
-
-    t_ts, s_ts = None, None
-    if not d_post.empty:
-        if is_b:
-            t_bars = d_post[d_post["High"] >= tgt_p]
-            s_bars = d_post[d_post["Low"] <= sl_p]
-        else:
-            t_bars = d_post[d_post["Low"] <= tgt_p]
-            s_bars = d_post[d_post["High"] >= sl_p]
-        if not t_bars.empty:
-            t_ts = t_bars.index[0]
-        if not s_bars.empty:
-            s_ts = s_bars.index[0]
-
-    is_day_closed = (sess_date < today_str) or (not is_market_open()) or (now_ist().time() >= dt_time(15, 15))
-    eod_p = round(float(d_post["Close"].iloc[-1]) if not d_post.empty else float(d["Close"].iloc[-1]), 2)
-
-    if t_ts is not None and (s_ts is None or t_ts <= s_ts):
-        outcome, exit_p = "TGT", tgt_p
-        status_txt = f"🎯 TGT HIT ({pd.Timestamp(t_ts).strftime('%I:%M %p')})"
-    elif s_ts is not None:
-        outcome, exit_p = "SL", sl_p
-        status_txt = f"🛑 SL HIT ({pd.Timestamp(s_ts).strftime('%I:%M %p')})"
-    elif is_day_closed:
-        outcome, exit_p = "EOD", eod_p
-        status_txt = "🔒 EOD CLOSE"
-    else:
-        outcome, exit_p = "LIVE", eod_p
-        status_txt = "🟢 LIVE" if is_b else "🔴 LIVE"
-
-    pnl_pct = (((exit_p - entry_p) / entry_p) * 100.0) if is_b else (((entry_p - exit_p) / entry_p) * 100.0)
-    return {
-        "Date": sess_date,
-        "Signal_Time": sig_time,
-        "Entry": round(entry_p, 2),
-        "SL": round(sl_p, 2),
-        "Target": round(tgt_p, 2),
-        "Exit_Price": round(exit_p, 2),
-        "Status": status_txt,
-        "Outcome": outcome,
-        "PnL_Pct": round(pnl_pct, 2),
-    }
-
 
 def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_res):
     """AI Predictions lo unna anni strategies ni separate ga scan chesi SL/TGT outcomes return chestundi."""
@@ -11358,7 +11188,16 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
             _add_rows(df_f[base_sell & (_oi_pct_s >= 8.0) & (df_f["VolX"] >= 1.1) & (df_f["Bear_P"] >= 55.0)], "🔥 NSE Live OI (+8%)", "SELL")
     except Exception:
         pass
-    # Evaluate each (Strategy, Stock) on 5m candles
+# Evaluate each (Strategy, Stock) on 5m candles
+    _ai_dg = {
+        "time": now_ist().strftime("%I:%M %p"),
+        "movers": len(df_f),
+        "base_ok": int((base_buy | base_sell).sum()),
+        "picks": len(strat_picks),
+        "last_5m_dt": "",
+        "no_5m": 0, "stale_5m": 0, "vwap_far": 0, "vwap_side": 0, "outside_win": 0,
+        "eval_ok": 0
+    }
     evaluated = []
     seen_pairs = set()
     latest_sess_date = ""
@@ -11374,7 +11213,8 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
             df_5m, side_lbl, strat_lbl,
             prev_h=float(r_dict.get("Prev_H", 0) or 0),
             prev_l=float(r_dict.get("Prev_L", 0) or 0),
-            live_ltp=float(r_dict.get("P", 0) or 0)
+            live_ltp=float(r_dict.get("P", 0) or 0),
+            diag_cnt=_ai_dg
         )
         if not res:
             continue
@@ -11394,11 +11234,16 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
             "PnL_Pct": res["PnL_Pct"],
         })
 
+    _ai_dg["eval_ok"] = len(evaluated)
+    _SS["ai_an_diag"] = _ai_dg
+
     if evaluated and latest_sess_date and is_market_open():
-        _sync_ai_strat_to_sheet(latest_sess_date, evaluated, only_new=True)
+        try:
+            _sync_ai_strat_to_sheet(latest_sess_date, evaluated, only_new=True)
+        except TypeError:
+            _sync_ai_strat_to_sheet(latest_sess_date, evaluated)
 
-    return evaluated, latest_sess_date
-
+    return evaluated, latest_sess_date    
 def _delete_ai_strat_from_sheet(target_date, target_strat=None, target_sym=None):
     """AI_Strategy_Tracker Google Sheet nundi direct ga live rows delete chestundi (cache bypass)."""
     cols = [
@@ -11409,7 +11254,7 @@ def _delete_ai_strat_from_sheet(target_date, target_strat=None, target_sym=None)
     t_strat = str(target_strat).strip() if target_strat else None
     t_sym = str(target_sym).upper().strip() if target_sym else None
 
-    if not t_sym:
+    if (not t_sym) and (t_date != now_ist().strftime("%Y-%m-%d")):
         _SS.setdefault("ai_strat_deleted_dates", set()).add(t_date)
 
     try:
@@ -11656,8 +11501,11 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
         force_resave = st.button("🔄 Refresh & Save", key="ai_an_force_btn", width="stretch")
         if force_resave:
             _SS["ai_strat_sheet_sig"] = None
+            _SS["ai_strat_new_sig"] = None
             _SS.pop("ai_strat_deleted_dates", None)
             load_ai_strat_history.clear()
+            fetch_cached_5m_data.clear()
+            _fast_5m_and_sniper_cache.clear()
 
     # Select universe & ensure 5m data is loaded
     if univ_pick == "Mid Cap 150":
@@ -11684,6 +11532,17 @@ def render_ai_strategy_analytics_terminal(df_all_stocks, processed_charts, snipe
     if force_resave and live_eval and latest_sess_dt:
         _sync_ai_strat_to_sheet(latest_sess_dt, live_eval, force=True)
         st.toast("✅ AI Strategy Stats recalculated & saved to Google Sheet!", icon="📊")
+
+    _adg = _SS.get("ai_an_diag")
+    if _adg:
+        st.markdown(
+            f"<div style='background:#161b22;border:1px solid #30363d;border-radius:6px;padding:4px 10px;font-size:11.5px;color:#c9d1d9;margin:4px 0;'>"
+            f"📡 <b>AI Live Scan ({_adg['time']})</b> | 5m Date: <b style='color:#ffd700;'>{_adg.get('last_5m_dt') or '-'}</b> &nbsp;→&nbsp; "
+            f"Movers(|Day%|≥0.65): <b>{_adg['movers']}</b> → Base(VWAP+EMA): <b>{_adg['base_ok']}</b> → Strat Picks: <b>{_adg['picks']}</b> &nbsp;|&nbsp; "
+            f"Drop(Stale5m: <b>{_adg['stale_5m']}</b>, VWAP&gt;2.2%: <b>{_adg['vwap_far']}</b>, Side: <b>{_adg['vwap_side']}</b>, Win: <b>{_adg['outside_win']}</b>) → "
+            f"<b style='color:#3fb950;'>Locked: {_adg['eval_ok']}</b></div>",
+            unsafe_allow_html=True
+        )
     df_hist = load_ai_strat_history()
 
     # Merge historical Google Sheet records + live evaluated session records
