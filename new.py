@@ -10837,11 +10837,13 @@ def load_ai_strat_history():
         return pd.DataFrame(columns=cols)
 
 
-def _sync_ai_strat_to_sheet(session_date, records_list, force=False):
-    """Evaluated strategy signals ni Google Sheet (AI_Strategy_Tracker) lo merge & save chestundi."""
+def _sync_ai_strat_to_sheet(session_date, records_list, force=False, only_new=False):
+    """Evaluated strategy signals ni Google Sheet (AI_Strategy_Tracker) lo merge & save chestundi.
+    only_new=True unnappudu already lock ayina stock Entry/Signal_Time ni eppudu overwrite cheyadu."""
     if not records_list or not session_date:
         return
     try:
+        sig_key = "ai_strat_new_sig" if only_new else "ai_strat_sheet_sig"
         sig = (
             str(session_date)[:10],
             len(records_list),
@@ -10849,7 +10851,7 @@ def _sync_ai_strat_to_sheet(session_date, records_list, force=False):
                 (r["Strategy"], r["Symbol"], r["Outcome"]) for r in records_list
             ))
         )
-        if (not force) and _SS.get("ai_strat_sheet_sig") == sig:
+        if (not force) and _SS.get(sig_key) == sig:
             return
 
         ws = init_ai_strat_sheet()
@@ -10881,14 +10883,27 @@ def _sync_ai_strat_to_sheet(session_date, records_list, force=False):
                     other_rows.append([rd.get(c, "") for c in cols])
 
         merged_day = dict(sheet_day_map)
+        changed_any = False
         for rec in records_list:
             k_pair = (str(rec["Strategy"]).strip(), str(rec["Symbol"]).strip().upper())
             if k_pair in merged_day:
-                old_oc = str(merged_day[k_pair].get("Outcome", ""))
-                if old_oc not in ("TGT", "SL"):
-                    merged_day[k_pair] = {c: rec.get(c, "") for c in cols}
+                if only_new:
+                    continue  # Already locked: original Signal_Time, Entry, SL, TGT marchakudadu
+                old_oc = str(merged_day[k_pair].get("Outcome", "")).upper().strip()
+                if old_oc not in ("TGT", "SL", "EOD"):
+                    # Keep original locked Signal_Time, Entry, SL, Target; update only live exit/status
+                    merged_day[k_pair]["Exit_Price"] = rec.get("Exit_Price", merged_day[k_pair].get("Exit_Price", ""))
+                    merged_day[k_pair]["Status"] = rec.get("Status", merged_day[k_pair].get("Status", ""))
+                    merged_day[k_pair]["Outcome"] = rec.get("Outcome", merged_day[k_pair].get("Outcome", ""))
+                    merged_day[k_pair]["PnL_Pct"] = rec.get("PnL_Pct", merged_day[k_pair].get("PnL_Pct", ""))
+                    changed_any = True
             else:
                 merged_day[k_pair] = {c: rec.get(c, "") for c in cols}
+                changed_any = True
+
+        if not changed_any and not force:
+            _SS[sig_key] = sig
+            return
 
         final_rows = [cols] + other_rows + [
             [merged_day[k].get(c, "") for c in cols] for k in merged_day
@@ -10901,11 +10916,94 @@ def _sync_ai_strat_to_sheet(session_date, records_list, force=False):
             ws.batch_clear([f"A{len(final_rows) + 1}:L{len(vals)}"])
 
         load_ai_strat_history.clear()
-        _SS["ai_strat_sheet_sig"] = sig
+        _SS[sig_key] = sig
     except Exception:
         pass
 
 
+def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0, live_ltp=0.0):
+    """Exact live detection time & live price ni Entry ga lock chestundi (Zero 10:00 AM backdating).
+    VWAP nundi > 1.8% dooram vellipoyina over-extended / near-TGT stocks ni automatic ga skip chestundi."""
+    if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex):
+        return None
+
+    now_dt = now_ist()
+    now_t = now_dt.time()
+    # Fresh live signals strictly market hours lo 10:00 AM - 2:00 PM madhya matrame lock avtayi
+    if (not is_market_open()) or now_t < dt_time(10, 0) or now_t > dt_time(14, 0):
+        return None
+
+    d = df_5m.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if len(d) < 4:
+        return None
+
+    sess_id = (d.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
+    d = d[sess_id == sess_id.iloc[-1]].copy()
+    if len(d) < 3:
+        return None
+
+    sess_date = str(d.index[-1].date())
+    today_str = now_dt.strftime("%Y-%m-%d")
+    if sess_date != today_str:
+        return None
+
+    if "VWAP" in d.columns and d["VWAP"].notna().any():
+        vwap_s = d["VWAP"].ffill().bfill()
+    else:
+        tp = (d["High"] + d["Low"] + d["Close"]) / 3.0
+        if "Volume" in d.columns and float(d["Volume"].sum()) > 0:
+            vwap_s = ((tp * d["Volume"]).cumsum() / d["Volume"].cumsum().replace(0, np.nan)).fillna(tp)
+        else:
+            vwap_s = tp.expanding().mean()
+
+    ema10_s = (
+        d["EMA_10"].ffill().bfill()
+        if ("EMA_10" in d.columns and d["EMA_10"].notna().any())
+        else d["Close"].ewm(span=10, adjust=False).mean()
+    )
+    atr_s = (
+        d["ATR_13"].ffill().bfill()
+        if ("ATR_13" in d.columns and d["ATR_13"].notna().any())
+        else (d["High"] - d["Low"]).rolling(10, min_periods=1).mean()
+    )
+
+    is_b = (str(side).upper() == "BUY")
+    entry_p = round(float(live_ltp) if (live_ltp and live_ltp > 0) else float(d["Close"].iloc[-1]), 2)
+    vw = float(vwap_s.iloc[-1]) if float(vwap_s.iloc[-1]) > 0 else entry_p
+    em = float(ema10_s.iloc[-1]) if float(ema10_s.iloc[-1]) > 0 else vw
+    atr = max(float(atr_s.iloc[-1]), entry_p * 0.003)
+
+    # Chase / Exhaustion Guard: VWAP nundi already > 1.8% move aipoyina late stocks ni skip chestundi
+    vwap_dist_pct = (abs(entry_p - vw) / max(vw, 1.0)) * 100.0
+    if vwap_dist_pct > 1.8:
+        return None
+
+    if is_b:
+        if entry_p < vw:
+            return None
+        z_low = min(vw, em) - (0.20 * atr)
+        risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
+        sl_p = round(entry_p - risk, 2)
+        tgt_p = round(entry_p + (risk * 2.2), 2)
+    else:
+        if entry_p > vw:
+            return None
+        z_high = max(vw, em) + (0.20 * atr)
+        risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
+        sl_p = round(entry_p + risk, 2)
+        tgt_p = round(entry_p - (risk * 2.2), 2)
+
+    return {
+        "Date": today_str,
+        "Signal_Time": now_dt.strftime("%I:%M %p"),
+        "Entry": entry_p,
+        "SL": sl_p,
+        "Target": tgt_p,
+        "Exit_Price": entry_p,
+        "Status": "🟢 LIVE" if is_b else "🔴 LIVE",
+        "Outcome": "LIVE",
+        "PnL_Pct": 0.0,
+    }
 def _eval_ai_strat_5m_outcome(df_5m, side, strat_name, prev_h=0.0, prev_l=0.0):
     """Latest trading session 5m candles meeda Entry, SL, TGT mariyu TGT/SL hit outcome lekkistundi."""
     if df_5m is None or df_5m.empty or not isinstance(df_5m.index, pd.DatetimeIndex):
@@ -11275,7 +11373,8 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
         res = _eval_ai_strat_5m_outcome(
             df_5m, side_lbl, strat_lbl,
             prev_h=float(r_dict.get("Prev_H", 0) or 0),
-            prev_l=float(r_dict.get("Prev_L", 0) or 0)
+            prev_l=float(r_dict.get("Prev_L", 0) or 0),
+            live_ltp=float(r_dict.get("P", 0) or 0)
         )
         if not res:
             continue
@@ -11296,7 +11395,7 @@ def evaluate_all_ai_strategies_session(df_univ, processed_charts, sniper_cached_
         })
 
     if evaluated and latest_sess_date and is_market_open():
-        _sync_ai_strat_to_sheet(latest_sess_date, evaluated)
+        _sync_ai_strat_to_sheet(latest_sess_date, evaluated, only_new=True)
 
     return evaluated, latest_sess_date
 
@@ -11470,9 +11569,7 @@ def _reconcile_ai_strat_open_rows(combined_map, processed_charts):
 
         bar_mins = d_day.index.hour * 60 + d_day.index.minute
         d_post = d_day[(bar_mins > sig_mins) & (bar_mins <= 915)]
-        if d_post.empty:
-            d_post = d_day[bar_mins >= sig_mins]
-
+        
         is_b = str(rec.get("Side", "BUY")).upper().strip() == "BUY"
         t_ts, s_ts = None, None
         if not d_post.empty:
