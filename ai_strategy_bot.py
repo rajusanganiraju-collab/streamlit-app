@@ -60,6 +60,7 @@ SHEET_COLS = [
     "Entry", "SL", "Target", "Exit_Price", "Status", "Outcome", "PnL_Pct"
 ]
 PER_STRAT_CAP = 12
+MAX_VWAP_CHASE_PCT = 1.8  # VWAP nundi > 1.8% dooram vellipoyina late stocks skip
 
 
 def now_ist():
@@ -139,6 +140,39 @@ def fetch_tv_live_quotes(syms_set):
     except Exception as e:
         print(f"TV quote warning: {e}")
     return out
+
+
+def fetch_nse_oi_spurts():
+    """NSE Live OI Spurts (+8% Buildup) — fail-safe if NSE blocks cloud IP."""
+    oi_map = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com/market-data/oi-spurts",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    try:
+        sess = requests.Session()
+        sess.get("https://www.nseindia.com/market-data/oi-spurts", headers=headers, timeout=4)
+        r = sess.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", headers=headers, timeout=5)
+        if r.status_code == 200:
+            for item in r.json().get("data", []):
+                sym = str(item.get("symbol", "")).upper().strip()
+                if not sym or sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
+                    continue
+                cur_oi = float(item.get("latestOI") or item.get("currentOI") or 0)
+                prev_oi = float(item.get("prevOI") or 0)
+                if item.get("avgInOI") is not None:
+                    pct_oi = float(item.get("avgInOI"))
+                elif prev_oi > 0:
+                    pct_oi = ((cur_oi - prev_oi) / prev_oi) * 100.0
+                else:
+                    pct_oi = 0.0
+                oi_map[sym] = round(pct_oi, 2)
+    except Exception:
+        pass
+    return oi_map
 
 
 def fetch_daily_context(universe):
@@ -413,27 +447,27 @@ def calc_sniper_scores(charts, nifty_day_ret, nifty_30m_ret):
 
 
 def calc_live_levels(td, ltp, side):
+    """Exact live entry price with clean 1:2.2 RR (no morning-spike hi_till/lo_till distortion)."""
     vw = float(td["VWAP"].iloc[-1]) if "VWAP" in td.columns else ltp
     em = float(td["EMA_10"].iloc[-1]) if "EMA_10" in td.columns else vw
     atr = max(float(td["ATR_13"].iloc[-1]) if "ATR_13" in td.columns else ltp * 0.003, ltp * 0.003)
-    hi_till = float(td["High"].max())
-    lo_till = float(td["Low"].min())
     entry_p = round(ltp, 2)
 
     if side == "BUY":
         z_low = min(vw, em) - (0.20 * atr)
         risk = float(np.clip(entry_p - (z_low - 0.55 * atr), entry_p * 0.004, entry_p * 0.014))
         sl_p = round(entry_p - risk, 2)
-        tg_p = round(max(entry_p + (risk * 2.2), hi_till), 2)
+        tg_p = round(entry_p + (risk * 2.2), 2)
     else:
         z_high = max(vw, em) + (0.20 * atr)
         risk = float(np.clip((z_high + 0.55 * atr) - entry_p, entry_p * 0.004, entry_p * 0.014))
         sl_p = round(entry_p + risk, 2)
-        tg_p = round(min(entry_p - (risk * 2.2), lo_till), 2)
+        tg_p = round(entry_p - (risk * 2.2), 2)
     return entry_p, sl_p, tg_p
 
 
 def find_5m_hit_time(df_5m, today_str, sig_time_str, is_buy, sl, tg):
+    """Checks strictly subsequent 5m candles (> Signal_Time up to 3:15 PM IST) for TGT/SL hit."""
     try:
         if df_5m is None or df_5m.empty:
             return None, None
@@ -446,7 +480,7 @@ def find_5m_hit_time(df_5m, today_str, sig_time_str, is_buy, sl, tg):
             bm = d5.index.hour * 60 + d5.index.minute
             d5 = d5[(bm > lt_m) & (bm <= 915)]
         except Exception:
-            pass
+            return None, None
         if d5.empty:
             return None, None
         t_bars = d5[d5["High"] >= tg] if is_buy else d5[d5["Low"] <= tg]
@@ -468,14 +502,15 @@ def find_5m_hit_time(df_5m, today_str, sig_time_str, is_buy, sl, tg):
 def run_ai_strategy_bot():
     now_dt = now_ist()
     force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
-    if (not is_market_open(now_dt)) and (not force_run):
+    mkt_open_now = is_market_open(now_dt)
+    if (not mkt_open_now) and (not force_run):
         print(f"[{now_dt.strftime('%Y-%m-%d %H:%M IST')}] Market closed. Skipping AI Strategy Bot.")
         return
 
     today_str = now_dt.strftime("%Y-%m-%d")
     now_t = now_dt.time()
     now_tm_str = now_dt.strftime("%I:%M %p")
-    is_eod_now = now_t >= dt_time(15, 15)
+    is_eod_now = (now_t >= dt_time(15, 15)) or (not mkt_open_now)
 
     ws = connect_ai_sheet()
     vals = ws.get_all_values()
@@ -513,9 +548,9 @@ def run_ai_strategy_bot():
             lb = max(0, len(ntd) - 7)
             nifty_30m_c = ((float(ntd["Close"].iloc[-1]) - float(ntd["Close"].iloc[lb])) / float(ntd["Close"].iloc[lb])) * 100.0
 
-    # A. UPDATE EXISTING TODAY'S SIGNALS (TGT / SL / EOD)
+    # A. UPDATE EXISTING TODAY'S SIGNALS (TGT / SL / EOD) — Keeps original Entry/SL/TGT/Time locked
     for (st_k, sym_k), rec in today_map.items():
-        if str(rec.get("Outcome", "")) in ("TGT", "SL", "EOD"):
+        if str(rec.get("Outcome", "")).upper().strip() in ("TGT", "SL", "EOD"):
             continue
         df5 = charts.get(f"{sym_k}.NS")
         cur_p = float(tv_quotes.get(sym_k, {}).get("P") or (float(df5["Close"].iloc[-1]) if df5 is not None and not df5.empty else 0.0))
@@ -525,17 +560,29 @@ def run_ai_strategy_bot():
         ent = float(rec.get("Entry", 0) or 0)
         sl = float(rec.get("SL", 0) or 0)
         tg = float(rec.get("Target", 0) or 0)
+        if ent <= 0 or sl <= 0 or tg <= 0:
+            continue
         is_b = str(rec.get("Side", "BUY")).upper() == "BUY"
 
         c_out, c_tm = find_5m_hit_time(df5, today_str, str(rec.get("Signal_Time", "10:00 AM")), is_b, sl, tg)
-        hit_tm = c_tm or now_tm_str
 
-        if c_out == "TGT" or (is_b and cur_p >= tg) or ((not is_b) and cur_p <= tg):
-            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "TGT", tg, f"🎯 TGT HIT ({hit_tm})"
-        elif c_out == "SL" or (is_b and cur_p <= sl) or ((not is_b) and cur_p >= sl):
-            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "SL", sl, f"🛑 SL HIT ({hit_tm})"
+        eod_p = cur_p
+        if df5 is not None and not df5.empty:
+            d_td = df5[df5.index.strftime("%Y-%m-%d") == today_str]
+            d_eod = d_td[(d_td.index.hour * 60 + d_td.index.minute) <= 915] if not d_td.empty else pd.DataFrame()
+            if not d_eod.empty:
+                eod_p = float(d_eod["Close"].iloc[-1])
+
+        if c_out == "TGT":
+            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "TGT", tg, f"🎯 TGT HIT ({c_tm})"
+        elif c_out == "SL":
+            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "SL", sl, f"🛑 SL HIT ({c_tm})"
+        elif (not is_eod_now) and ((is_b and cur_p >= tg) or ((not is_b) and cur_p <= tg)):
+            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "TGT", tg, f"🎯 TGT HIT ({now_tm_str})"
+        elif (not is_eod_now) and ((is_b and cur_p <= sl) or ((not is_b) and cur_p >= sl)):
+            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "SL", sl, f"🛑 SL HIT ({now_tm_str})"
         elif is_eod_now:
-            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "EOD", round(cur_p, 2), "🔒 EOD CLOSE"
+            rec["Outcome"], rec["Exit_Price"], rec["Status"] = "EOD", round(eod_p, 2), "🔒 EOD CLOSE"
         else:
             rec["Outcome"], rec["Exit_Price"], rec["Status"] = "LIVE", round(cur_p, 2), ("🟢 LIVE" if is_b else "🔴 LIVE")
 
@@ -543,10 +590,11 @@ def run_ai_strategy_bot():
         pnl_pct = (((exit_v - ent) / ent) * 100.0) if is_b else (((ent - exit_v) / ent) * 100.0)
         rec["PnL_Pct"] = round(pnl_pct, 2)
 
-    # B. SCAN & LOCK NEW LIVE SIGNALS (10:00 AM - 2:00 PM IST)
+    # B. SCAN & LOCK NEW LIVE SIGNALS (Strictly 10:00 AM - 2:00 PM IST on Open Market Days Only)
     new_cnt = 0
-    if dt_time(10, 0) <= now_t <= dt_time(14, 0) or force_run:
+    if mkt_open_now and dt_time(10, 0) <= now_t <= dt_time(14, 0):
         sniper_map = calc_sniper_scores(charts, nifty_day_c, nifty_30m_c)
+        oi_map = fetch_nse_oi_spurts()
         strat_buckets = {}  # (strat, side) -> list of (pwr, sym, td, ltp)
         news_candidates = []
 
@@ -557,7 +605,7 @@ def run_ai_strategy_bot():
                 continue
             sess = (df5.index.to_series().diff() > pd.Timedelta(minutes=120)).cumsum()
             td = df5[sess == sess.iloc[-1]]
-            if len(td) < 3:
+            if len(td) < 3 or str(td.index[-1].date()) != today_str:
                 continue
 
             tv = tv_quotes.get(sym, {})
@@ -565,13 +613,31 @@ def run_ai_strategy_bot():
             op = float(tv.get("O") or td["Open"].iloc[0])
             hi = max(float(tv.get("H") or td["High"].max()), ltp)
             lo = min(float(tv.get("L") or td["Low"].min()), ltp)
-            vol_x = float(tv.get("VolX") or 1.0)
+
+            # Sync 5m relative volume (matches new.py so live 5m volume spurts aren't missed)
+            tv_vx = float(tv.get("VolX") or 1.0)
+            vx_5m = tv_vx
+            if "Volume" in df5.columns and len(df5) >= 15:
+                v_all = df5["Volume"].fillna(0.0).astype(float)
+                pv = v_all[sess < sess.iloc[-1]]
+                tv_s = v_all[sess == sess.iloc[-1]]
+                bv = float(pv.mean()) if (len(pv) >= 10 and float(pv.mean()) > 0) else float(v_all.mean())
+                if bv > 0 and not tv_s.empty:
+                    vx_5m = round(max(float(tv_s.mean()) / bv, float(tv_s.tail(6).max()) / (bv * 1.35)), 1)
+            vol_x = round(float(np.clip(max(min(tv_vx, 12.0), vx_5m), 0.5, 12.0)), 1)
+
             day_c = ((ltp - op) / op * 100.0) if op > 0 else 0.0
             if abs(day_c) < 0.65:
                 continue
 
             vwap = float(td["VWAP"].iloc[-1])
             ema10 = float(td["EMA_10"].iloc[-1])
+
+            # Chase / Exhaustion Guard: skip stocks already stretched > 1.8% away from VWAP
+            vwap_dist_pct = (abs(ltp - vwap) / max(vwap, 1.0)) * 100.0
+            if vwap_dist_pct > MAX_VWAP_CHASE_PCT:
+                continue
+
             is_b = (ltp > ema10) and (ltp > vwap) and (day_c >= 0.65)
             is_s = (ltp < ema10) and (ltp < vwap) and (day_c <= -0.65)
             if not (is_b or is_s):
@@ -607,10 +673,10 @@ def run_ai_strategy_bot():
             elif is_s and ud_r <= 0.78 and rs20 < -1.0 and (sma50 <= 0 or ltp < sma50) and vol_x >= 1.15 and day_c <= -0.80 and bear_p >= 60.0:
                 _push("🏦 Inst-Backed Trend")
 
-            # 3. CVD Flip Reversal
+            # 3. CVD Flip Reversal (Recent flip within last 6 candles / 30 mins only)
             if abs(day_c) >= 0.70 and vol_x >= 1.05 and len(td) >= 4:
                 bf, sf = detect_5m_cvd_flips(td)
-                if (is_b and bf) or (is_s and sf):
+                if (is_b and bf and (len(td) - bf[-1]) <= 6) or (is_s and sf and (len(td) - sf[-1]) <= 6):
                     _push("🔬 CVD Flip Reversal")
 
             # 4. 1-Hr ORB Breakout
@@ -655,18 +721,24 @@ def run_ai_strategy_bot():
             if prob >= 70:
                 _push("🤖 All Moves (AI 70%+)")
 
+            # 11. NSE Live OI (+8% Buildup)
+            oi_pct = float(oi_map.get(sym, 0.0))
+            if oi_pct >= 8.0 and vol_x >= 1.1:
+                if (is_b and bull_p >= 55.0) or (is_s and bear_p >= 55.0):
+                    _push("🔥 NSE Live OI (+8%)")
+
             # Collect News candidates
             if vol_x >= 1.2 and abs(day_c) >= 0.75:
                 news_candidates.append((pwr, sym, side, td, ltp))
 
-        # 11. News + Vol Breakout (check top 20 active movers)
+        # 12. News + Vol Breakout (check top 20 active movers)
         news_candidates.sort(key=lambda x: x[0], reverse=True)
         news_hits = fetch_news_syms_24h([x[1] for x in news_candidates[:20]])
         for pwr, sym, side, td, ltp in news_candidates[:20]:
             if sym in news_hits:
                 strat_buckets.setdefault(("📰 News + Vol Breakout", side), []).append((pwr, sym, td, ltp))
 
-        # Lock top picks per strategy into today_map (never overwrite existing locked signals)
+        # Lock top picks per strategy into today_map (existing locked signals stay untouched)
         for (st_name, side), items in strat_buckets.items():
             items.sort(key=lambda x: x[0], reverse=True)
             for _, sym, td, ltp in items[:PER_STRAT_CAP]:
